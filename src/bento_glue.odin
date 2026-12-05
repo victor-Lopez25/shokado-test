@@ -218,7 +218,7 @@ bento_compile_string :: proc(ctx: ^Bento_Context, path, source, target: string, 
   options := skd.skd_gen_default_options()
   options.entry = entrypoint
   options.opt = opt
-  // vulkan 1.0.0
+  // vulkan 1.0.0?
   options.version = 100
 
   status = skd.bto_parse(&ctx.parser, path, source, &ctx.skd_context)
