@@ -112,7 +112,7 @@ bento_read :: proc "c"(udata: rawptr, file: ^skd.SKDFile, offset: skd.SKDOffset,
   context = ctx^
 
   sdata := slice.bytes_from_ptr(data, int(length))
-  n, err := os.read(cast(^os.File)file, sdata)
+  n, err := os.read_at(cast(^os.File)file, sdata, i64(offset))
   if err != nil {
     return .INVALID
   }
@@ -126,7 +126,7 @@ bento_write :: proc "c"(udata: rawptr, file: ^skd.SKDFile, offset: skd.SKDOffset
   context = ctx^
 
   sdata := slice.bytes_from_ptr(data, int(length))
-  n, err := os.write(cast(^os.File)file, sdata)
+  n, err := os.write_at(cast(^os.File)file, sdata, i64(offset))
   if err != nil {
     return .INVALID
   }
