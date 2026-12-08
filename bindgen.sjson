@@ -1,0 +1,36 @@
+inputs = [
+    "bento"
+]
+
+output_folder = "bento-odin-bindings"
+
+imports_file "bento-odin-bindings/imports.odin"
+
+package_name = "bento"
+
+rename = {
+    "SKD_VERSION_MAJOR" = "VERSION_MAJOR",
+    "SKD_VERSION_MINOR" = "VERSION_MINOR",
+    "SKD_VERSION_PATCH" = "VERSION_PATCH"
+}
+
+// I am not very original with names
+bit_setify = {
+    "SKDIRPassEffect" = "SKDIRPassEffects",
+    "SKDOptFlag" = "SKDOptFlags",
+    "SKDLLVMBCAttribute" = "SKDLLVMBCAttributes",
+    "SKDLLVMBCFlag" = "SKDLLVMBCFlags",
+    "BTOTokenFlag" = "BTOTokenFlags"
+}
+
+// remove true and false, these are already defined in odin
+// T, U, W, N are used to make math functions from BENTO_MATH_FUNCTIONS macro
+remove = [
+    "true",
+    "false",
+    "T",
+    "U",
+    "W",
+    "N"
+]
+

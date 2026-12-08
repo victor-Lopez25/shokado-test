@@ -50,7 +50,7 @@ package bento
 // Configuration knobs for Shokado.
 SKD_VERSION_MAJOR :: 0
 SKD_VERSION_MINOR :: 1
-SKD_VERSION_PATCH :: 0
+SKD_VERSION_PATCH :: 1
 
 // Memory
 
@@ -74,17 +74,18 @@ SKD_TABLE_MINIMUM :: 16
 // Ratio of slots to entries above which clearing a table frees the slots.
 SKD_TABLE_SHRINK_FACTOR :: 8
 
+// Nesting
+
+// Deepest nesting of expressions, statements, and types in the source, of the checks sema makes
+// inside one another, and of ifs and loops in a module. Deeper nesting is an error, IR images
+// nested deeper are refused, and calls are not inlined where inlining would nest deeper. This limit
+// is necessary to bound the stack, as the parser, sema, the verifier, passes, and the instancer
+// recurse once per level. Types, nested instantiations, and the chains of 'const for' variables a
+// proof follows are limited to a sixteenth of it, as their walks run inside the others or recurse
+// through larger frames.
+SKD_DEPTH :: 1024
+
 // IR
-
-// Deepest nesting of ifs and loops in a module, and of types in an IR image. Modules and images
-// nested deeper are refused. Calls are not inlined where inlining would nest deeper. This limit is
-// necessary to bound the stack, as passes recurse once per level of nesting.
-SKD_IR_DEPTH :: 1024
-
-// Deepest nesting of types, counting every level from the type to its scalars. Deeper types are an
-// error in sema and when instances are made, and the verifier refuses them. This limit is necessary
-// to bound the stack, as walks over types recurse once per level.
-SKD_TYPE_DEPTH :: 64
 
 // Maximum number of continue and break edges in one loop. Loops with more edges are refused. Calls
 // are left in place when inlining them would go past this. This limit is necessary to bound the
@@ -96,17 +97,17 @@ SKD_IR_EDGES :: 65536
 // generator applies the same limit to the parts of aggregates it rebuilds for copies and selects.
 SKD_CONST_LIMIT :: (1<<20)
 
+// Maximum size, in bytes, of an array or table built, folded, or split as one value rather than
+// kept in memory and filled or read with a loop. Larger sequences live in locals or constant
+// globals so the IR stays proportional to the source rather than to array sizes.
+SKD_VALUE_LIMIT :: 128
+
 // Instantiation budget in instructions of generic functions. The number of instructions in the
 // module is multiplied by SKD_IR_INSTANCE_GROWTH and SKD_IR_INSTANCE_BASE is added. Calls that
 // would instantiate past the budget are an error. This limit is necessary to prevent exponential
 // growth, as each instance can call several more.
 SKD_IR_INSTANCE_GROWTH :: 4
 SKD_IR_INSTANCE_BASE   :: (1<<16)
-
-// Deepest nesting of instantiations, where a compile-time value needs a function defined while
-// another is. Deeper nesting is an error. This limit is necessary to bound the stack, as the
-// instancer recurses once per level.
-SKD_IR_INSTANCE_DEPTH :: 64
 
 // Optimizer
 
@@ -161,6 +162,14 @@ SKD_LOWER_SEARCH :: 8
 // limit is necessary to keep the output variables in a fixed array.
 SKD_SPIRV_OUTPUT_LIMIT :: 16
 
+// VM
+
+// Largest live stack, in bytes, copied at loop back-edges to find loops that can never end, where
+// the stack and back-edge repeat with nothing stored outside the stack in between. Loops with
+// larger stacks are stopped only by the step limit. This limit is necessary to bound the copy, as
+// it is made into a fixed buffer.
+SKD_VM_SNAPSHOT :: 4096
+
 // Formatting
 
 // Maximum padding width in a format such as '{:>8}'. Wider is a malformed format. This limit is
@@ -176,10 +185,6 @@ SKD_BITSET_WORD_SIZE :: 64
 SKD_BIGINT_WORD_SIZE :: 64
 
 // Configuration knobs for Bento.
-
-// Deepest nesting of expressions, statements, and types the parser accepts. Nesting deeper than
-// this is an error.
-BTO_PARSE_DEPTH :: 1024
 
 // Number of tokens the parser reads from the lexer at a time.
 BTO_PARSE_TOKENS :: 64
@@ -201,17 +206,6 @@ BTO_SEMA_PATH_LIMIT :: 32
 // samplers.
 BTO_SEMA_SAMPLER_LIMIT :: 1024
 
-// Number of times one proof about indices, counts, and 'requires' clauses splits a form at the
-// bounds of a 'const for' variable. Past this a form is bounded by the ranges of its unknowns
-// alone, which can refuse an index that is always in range but never accepts one that isn't.
-BTO_AFFINE_STEPS :: (1<<14)
-
-// Longest chain of 'const for' variables, each bounded by the one before, that one proof follows.
-// Past this a form is bounded by the ranges of its unknowns alone, which can refuse an index that
-// is always in range but never accepts one that isn't. This limit is necessary to bound the stack,
-// as proofs recurse once per variable in the chain.
-BTO_AFFINE_DEPTH :: 64
-
 // Longest identifier given in a 'did you mean' hint.
 BTO_SEMA_TYPO_LIMIT :: 64
 
@@ -220,17 +214,15 @@ BTO_SEMA_TYPO_LIMIT :: 64
 // as each unknown identifier is compared against every visible identifier.
 BTO_SEMA_TYPO_BUDGET :: (1<<24)
 
-// Maximum length of an array spread with '...' into a compound literal that is copied one element
-// at a time. Longer arrays are copied by a loop. This limit is necessary to keep the size of the
-// IR proportional to the source rather than to the lengths of the arrays.
-BTO_BUILD_SPREAD_LIMIT :: 8
-SKD_OS_WINDOWS         :: 1
-SKD_ARCH_X86_64        :: 1
-SKD_COMPILER_CLANG     :: 1
-SKD_ABI_MSVC           :: 1
-SKD_NULLPTR            :: 0
-false                  :: 0
-true                   :: 1
+// Number of times one proof about indices, counts, and 'requires' clauses splits a form at the
+// bounds of a 'const for' variable. Past this a form is bounded by the ranges of its unknowns
+// alone, which can refuse an index that is always in range but never accepts one that isn't.
+BTO_AFFINE_STEPS   :: (1<<14)
+SKD_OS_WINDOWS     :: 1
+SKD_ARCH_X86_64    :: 1
+SKD_COMPILER_CLANG :: 1
+SKD_ABI_MSVC       :: 1
+SKD_NULLPTR        :: 0
 
 SKDSint8    :: i8
 SKDSint16   :: i16
@@ -248,8 +240,10 @@ SKDAddress  :: u64
 SKDBool     :: bool
 SKDLocation :: SKDUint32
 
-// has the same format as odin string
-SKDString :: string
+SKDString :: struct {
+	buffer: ^SKDUint8,
+	length: SKDLength,
+}
 
 SKDBytes :: struct {
 	buffer: ^SKDUint8,
@@ -267,8 +261,8 @@ SKDElements :: struct {
 }
 
 SKD_LOCATION_NONE :: 0xffffffff
-SKD_OFFSET_NONE   :: ~SKDOffset(0)
-SKD_LENGTH_MAX    :: ~SKDLength(0)
+SKD_OFFSET_NONE   :: (size_of(SKDOffset)-1)
+SKD_LENGTH_MAX    :: (size_of(SKDLength)-1)
 
 SKDStatus :: enum i32 {
 	OK            = 0,
@@ -408,20 +402,21 @@ SKDVersion :: struct {
 
 @(default_calling_convention="c")
 foreign lib {
-	skd_status_string        :: proc(status: SKDStatus) -> SKDString ---
-	skd_diagnostic_kind_name :: proc(kind: SKDDiagnosticKind) -> SKDString ---
-	skd_memory_copy          :: proc(destination: rawptr, source: rawptr, length: SKDLength) ---
-	skd_memory_fill          :: proc(destination: rawptr, value: SKDUint8, length: SKDLength) ---
-	skd_memory_compare       :: proc(a: rawptr, b: rawptr, length: SKDLength) -> SKDSint32 ---
-	skd_string_fold_equal    :: proc(lhs: SKDString, rhs: SKDString) -> SKDBool ---
-	skd_string_search        :: proc(strings: ^SKDString, count: SKDLength, name: SKDString) -> SKDLength ---
-	skd_string_qualify       :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, module: SKDString, name: SKDString, qualified: ^SKDString) -> SKDBool ---
-	skd_string_find          :: proc(_string: SKDString, needle: SKDString, index: ^SKDLength) -> SKDBool ---
-	skd_string_until         :: proc(_string: SKDString, set: SKDString) -> SKDLength ---
-	skd_lines_init           :: proc(ctx: ^SKDContext, lines: ^SKDLines, allocator: ^SKDAllocator, source: SKDString) -> SKDBool ---
-	skd_lines_find           :: proc(lines: ^SKDLines, offset: SKDLength, line: ^SKDUint32, column: ^SKDUint32) ---
-	skd_diagnostic_make      :: proc(status: SKDStatus, file: SKDString, lines: ^SKDLines, offset: SKDOffset) -> SKDDiagnostic ---
-	skd_diagnostic_bare      :: proc(status: SKDStatus) -> SKDDiagnostic ---
+	skd_status_string          :: proc(status: SKDStatus) -> SKDString ---
+	skd_diagnostic_kind_name   :: proc(kind: SKDDiagnosticKind) -> SKDString ---
+	skd_memory_copy            :: proc(destination: rawptr, source: rawptr, length: SKDLength) ---
+	skd_memory_fill            :: proc(destination: rawptr, value: SKDUint8, length: SKDLength) ---
+	skd_memory_compare         :: proc(a: rawptr, b: rawptr, length: SKDLength) -> SKDSint32 ---
+	skd_string_fold_equal      :: proc(lhs: SKDString, rhs: SKDString) -> SKDBool ---
+	skd_string_search          :: proc(strings: ^SKDString, count: SKDLength, stride: SKDLength, name: SKDString) -> SKDLength ---
+	skd_string_qualify         :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, module: SKDString, name: SKDString, qualified: ^SKDString) -> SKDBool ---
+	skd_string_find            :: proc(_string: SKDString, needle: SKDString, index: ^SKDLength) -> SKDBool ---
+	skd_string_until           :: proc(_string: SKDString, set: SKDString) -> SKDLength ---
+	skd_lines_init             :: proc(ctx: ^SKDContext, lines: ^SKDLines, allocator: ^SKDAllocator, source: SKDString) -> SKDBool ---
+	skd_lines_find             :: proc(lines: ^SKDLines, offset: SKDLength, line: ^SKDUint32, column: ^SKDUint32) ---
+	skd_diagnostic_make        :: proc(status: SKDStatus, file: SKDString, lines: ^SKDLines, offset: SKDOffset) -> SKDDiagnostic ---
+	skd_diagnostic_bare        :: proc(status: SKDStatus) -> SKDDiagnostic ---
+	skd_diagnostic_locate_none :: proc(udata: rawptr, at: SKDLocation) -> SKDDiagnostic ---
 }
 
 SKDCompare :: proc "c" (udata: rawptr, a: rawptr, b: rawptr) -> SKDSint32
@@ -443,6 +438,7 @@ foreign lib {
 	skd_bitset_clear_range :: proc(bitset: ^SKDBitset, first: SKDLength, count: SKDLength) ---
 	skd_bitset_copy_range  :: proc(bitset: ^SKDBitset, to: SKDLength, from: SKDLength, count: SKDLength) ---
 	skd_bitset_test_range  :: proc(bitset: ^SKDBitset, first: SKDLength, count: SKDLength) -> SKDBool ---
+	skd_bitset_join        :: proc(bitset: ^SKDBitset, other: ^SKDBitset) ---
 	skd_bigint_set         :: proc(big: ^SKDBigint, value: SKDUint64, shift: SKDLength) ---
 	skd_bigint_mul         :: proc(big: ^SKDBigint, factor: SKDUint32, carry: SKDUint32) -> ^SKDBigint ---
 	skd_bigint_shift       :: proc(big: ^SKDBigint, bits: SKDLength) ---
@@ -484,7 +480,7 @@ SKDFileMode :: enum i32 {
 
 SKDFilesystem :: struct {
 	open:    proc "c" (udata: rawptr, path: SKDString, mode: SKDFileMode, file: ^^SKDFile) -> SKDStatus,
-	close:   proc "c" (udata: rawptr, file: ^SKDFile),
+	close:   proc "c" (udata: rawptr, file: ^SKDFile) -> SKDStatus,
 	query:   proc "c" (udata: rawptr, file: ^SKDFile, length: ^SKDUint64) -> SKDBool,
 	read:    proc "c" (udata: rawptr, file: ^SKDFile, offset: SKDOffset, data: rawptr, length: SKDUint64, transferred: ^SKDUint64) -> SKDStatus,
 	write:   proc "c" (udata: rawptr, file: ^SKDFile, offset: SKDOffset, data: rawptr, length: SKDUint64, transferred: ^SKDUint64) -> SKDStatus,
@@ -524,7 +520,7 @@ foreign lib {
 	skd_alloc_fail   :: proc(ctx: ^SKDContext) -> rawptr ---
 	skd_free         :: proc(allocator: ^SKDAllocator, data: rawptr, size: SKDLength, alignment: SKDLength) ---
 	skd_file_open    :: proc(filesystem: ^SKDFilesystem, path: SKDString, mode: SKDFileMode, file: ^^SKDFile) -> SKDStatus ---
-	skd_file_close   :: proc(filesystem: ^SKDFilesystem, file: ^SKDFile) ---
+	skd_file_close   :: proc(filesystem: ^SKDFilesystem, file: ^SKDFile) -> SKDStatus ---
 	skd_file_query   :: proc(filesystem: ^SKDFilesystem, file: ^SKDFile, length: ^SKDUint64) -> SKDBool ---
 	skd_file_read    :: proc(filesystem: ^SKDFilesystem, file: ^SKDFile, offset: SKDOffset, data: rawptr, length: SKDUint64, transferred: ^SKDUint64) -> SKDStatus ---
 	skd_file_write   :: proc(filesystem: ^SKDFilesystem, file: ^SKDFile, offset: SKDOffset, data: rawptr, length: SKDUint64, transferred: ^SKDUint64) -> SKDStatus ---
@@ -627,6 +623,11 @@ SKDTypes :: struct {
 	length: SKDLength,
 }
 
+SKDTypeFields :: struct {
+	buffer: ^SKDTypeField,
+	length: SKDLength,
+}
+
 SKDEnums :: struct {
 	buffer: ^SKDEnumerator,
 	length: SKDLength,
@@ -647,7 +648,12 @@ SKDValues :: struct {
 	length: SKDLength,
 }
 
-SKD_TYPE_SPANS :: 16
+SKD_TYPE_SPANS      :: 16
+SKD_TYPE_SIZE_LIMIT :: (2<<30)
+SKD_TYPE_ANY_COUNT  :: 0xffffffff
+
+// Deepest nesting of types, counting every level from the type to its scalars.
+SKD_TYPE_DEPTH :: (SKD_DEPTH/16)
 
 SKDSpace :: enum i32 {
 	THREAD    = 0,
@@ -665,25 +671,51 @@ SKDScalarKind :: enum i32 {
 	FLOAT = 3,
 }
 
+SKDScalarKinds :: enum i32 {
+	BOOL    = 1,
+	SINT    = 2,
+	UINT    = 4,
+	INT     = 6,
+	FLOAT   = 8,
+	NUMBER  = 14,
+	BITWISE = 7,
+	ANY     = 15,
+}
+
 SKDTypeKind :: enum i32 {
-	SCALAR    = 0,
-	VECTOR    = 1,
-	MATRIX    = 2,
-	ARRAY     = 3,
-	TABLE     = 4,
-	ENUM      = 5,
-	DOMAIN    = 6,
-	STRUCT    = 7,
-	SIGNATURE = 8,
-	FUNCTION  = 9,
-	TUPLE     = 10,
-	REFERENCE = 11,
-	IMAGE     = 12,
-	SAMPLER   = 13,
-	SPACE     = 14,
-	PARAM     = 15,
-	POISON    = 16,
-	INFER     = 17,
+	SCALAR  = 0,
+	VECTOR  = 1,
+	MATRIX  = 2,
+	ARRAY   = 3,
+	TABLE   = 4,
+	ENUM    = 5,
+	DOMAIN  = 6,
+	STRUCT  = 7,
+	SIG     = 8,
+	FN      = 9,
+	TUPLE   = 10,
+	REF     = 11,
+	IMAGE   = 12,
+	SAMPLER = 13,
+	SPACE   = 14,
+	PARAM   = 15,
+	POISON  = 16,
+	INFER   = 17,
+	COUNT   = 18,
+}
+
+SKDTypeKindRow :: struct {
+	text:      SKDString,
+	ir:        SKDBool,
+	least:     SKDUint32,
+	most:      SKDUint32,
+	args:      SKDUint32,
+	low:       SKDUint64,
+	high:      SKDUint64,
+	first:     SKDUint32,
+	lanes:     SKDUint32,
+	nominal:   SKDBool,
+	aggregate: SKDBool,
 }
 
 SKDBound :: enum i32 {
@@ -712,36 +744,9 @@ SKDBound :: enum i32 {
 	COUNT           = 22,
 }
 
-SKDScalarType :: struct {
-	kind: SKDScalarKind,
-	bits: SKDUint32,
-}
-
-SKDEnumerator :: struct {
-	name:  SKDString,
-	value: SKDSint64,
-}
-
-SKDEnumType :: struct {
-	name:  SKDString,
-	enums: SKDEnums,
-	order: ^SKDUint32, // positions sorted by value, stably, one per enumerator
-}
-
-SKDRange :: struct {
-	low:  SKDUint64,
-	high: SKDUint64,
-}
-
-SKDDomainType :: struct {
-	name:      SKDString,
-	ranges:    SKDRanges,
-	positions: ^SKDUint64, // position of each range, then the count, saturated
-}
-
 SKDStructFlag :: enum i32 {
-	BOUND   = 1, // Fields have bindings
-	DATA    = 2, // Derived: a field is not a context input, nested structs by their own
+	BOUND   = 1,
+	DATA    = 2,
 	FEATURE = 4,
 }
 
@@ -753,42 +758,54 @@ SKDLayoutRule :: enum i32 {
 	COUNT  = 4,
 }
 
-SKDStructType :: struct {
-	name:     SKDString,
-	names:    ^SKDString,
-	inputs:   ^SKDUint8,
-	offsets:  ^SKDUint64,
-	contexts: SKDUint32, // Derived: context inputs in the fields, nested structs included
-	operand:  SKDUint16,
-	flags:    SKDUint8,
-	layout:   SKDUint8,
-}
-
-SKDSignatureType :: struct {
-	arity:    SKDLength,
-	contexts: SKDLength,
-	consts:   SKDUint64,
-	constant: SKDBool,
-}
-
 SKDImageKind :: enum i32 {
-	STORAGE = 0,
-	SAMPLED = 1,
-	TEXTURE = 2,
+	STORAGE    = 0,
+	SAMPLED    = 1,
+	TEXTURE    = 2,
+	KIND_COUNT = 3,
 }
 
-SKDImageType :: struct {
+SKDImageDimension :: enum i32 {
+	NONE            = 0,
+	D1              = 1,
+	D2              = 2,
+	D3              = 3,
+	CUBE            = 4,
+	DIMENSION_COUNT = 5,
+}
+
+SKDImageDimensionRow :: struct {
+	dimensions:   SKDUint32,
+	coordinates:  SKDUint32,
+	sizes:        SKDUint32,
+	layer_lane:   SKDBool,
+	layered:      SKDBool,
+	multisampled: SKDBool,
+	flat:         SKDBool,
+	sparse:       SKDBool,
+	fetch:        SKDBool,
+}
+
+SKDScalarType :: struct {
+	kind: SKDScalarKind,
+	bits: SKDUint32,
+}
+
+SKDImageInfo :: struct {
 	dimensions:   SKDUint32, // 1, 2, or 3, or 6 for a cube
 	kind:         SKDImageKind,
 	layered:      SKDBool,
 	multisampled: SKDBool,
 }
 
-SKDParamType :: struct {
-	name:   SKDString,
-	values: SKDRanges,
-	index:  SKDUint32,
-	bound:  SKDBound,
+SKDEnumerator :: struct {
+	name:  SKDString,
+	value: SKDSint64,
+}
+
+SKDRange :: struct {
+	low:  SKDUint64,
+	high: SKDUint64,
 }
 
 SKDArg :: struct {
@@ -797,58 +814,173 @@ SKDArg :: struct {
 }
 
 SKDTypeFlag :: enum i32 {
-	GENERIC = 1, // A parameter is in the parts or args
-	HANDLES = 2, // A handle is the type or in its fields, elements, or tuple items
-	TEXELS  = 4, // Every image in the parts has f32, i32, or u32 texels
-	DENSE   = 8, // Enums only: each enumerator's value is its position
-	PADDED  = 16,
-	SAMPLED = 32,
+	GENERIC            = 1,
+	HANDLES            = 2,
+	TEXELS             = 4,
+	PADDED             = 8,     // ARRAY / MATRIX / TABLE
+	SAMPLED            = 16,
+	RUNTIME            = 32,
+
+	// Kind-specific flags sharing non-overlapping base flag bits:
+	IMAGE_MULTISAMPLED = 8,     // IMAGE
+	IMAGE_LAYERED      = 32768, // IMAGE
+	SIG_CONST          = 32768, // SIG
 }
 
+SKD_TYPE_HEAP_SHIFT      :: 6
+SKD_TYPE_HEAP_MASK       :: 3
+SKD_TYPE_DEPTH_SHIFT     :: 8
+SKD_TYPE_DEPTH_MASK      :: 0x7f
+SKD_TYPE_ALIGN_MASK      :: 0x0f
+SKD_TYPE_NATURAL_SHIFT   :: 4
 SKD_TYPE_CONTENT_SCALARS :: 8
 SKD_TYPE_CONTENT_KINDS   :: 12
 
 SKDType :: struct {
-	kind:  SKDTypeKind,
-	depth: SKDUint16, // Longest chain through parts and args, 1 for a leaf
-	flags: SKDUint8,
-	heap:  SKDUint8,  // Heap of every handle: 1 resource, 2 sampler, 0 none or mixed
-	parts: SKDTypes,
-	args:  SKDArgs,
-
-	as: struct #raw_union {
-		scalar:      SKDScalarType,
-		enumeration: SKDEnumType,
-		domain:      SKDDomainType,
-		structure:   SKDStructType,
-		signature:   SKDSignatureType,
-		function:    SKDString,
-		space:       SKDSpace,
-		image:       SKDImageType,
-		param:       SKDParamType,
-	},
-
-	contents: SKDUint32, // Widths, then scalar kinds and type kinds of the type and its members
-	leaves:   SKDUint32, // Scalar lanes and handles in a value of the type, saturated
-	nodes:    SKDUint32, // Aggregates and lanes in a constant of the type, saturated
-	align:    SKDUint32,
-	size:     SKDUint64,
+	kind:  SKDUint8,  // SKDTypeKind
+	align: SKDUint8,  // low 4 bits: align_log2, high 4 bits: natural_log2
+	flags: SKDUint16, // SKDTypeFlag (0..5), heap (6..7), depth (8..14)
+	size:  SKDUint32, // bytes, saturated at SKD_TYPE_SIZE_LIMIT + 1
 }
 
-SKDSequentialType :: struct {
-	type:  SKDType,
+SKDTypeScalar :: struct {
+	base:   SKDType,
+	scalar: SKDScalarType,
+}
+
+SKDTypeSpace :: struct {
+	base:  SKDType,
+	space: SKDSpace,
+}
+
+SKDTypeRef :: struct {
+	base:  SKDType,
+	parts: [2]^SKDType, // [0] target, [1] space
+}
+
+// Shared layout for VECTOR, MATRIX, and ARRAY.
+SKDTypeCounted :: struct {
+	base:  SKDType,
 	elem:  ^SKDType,
-	count: SKDArg,
-	value: SKDUint64,
+	param: ^SKDType,  // non-null for generic count parameter
+	count: SKDUint64, // concrete count when param is null (0 = unsized array)
+}
+
+SKDTypeKeyed :: struct {
+	base:  SKDType,
+	parts: [2]^SKDType, // [0] key (enum or domain), [1] elem
+}
+
+SKDTypeImage :: struct {
+	base:         SKDType,
+	texel:        ^SKDType,
+	count_params: [2]^SKDType,  // [0] layers, [1] samples
+	counts:       [2]SKDUint64, // [0] layers, [1] samples
+	dimensions:   SKDUint8,
+	image_kind:   SKDUint8,
+}
+
+SKDTypeTuple :: struct {
+	base:    SKDType,
+	n_elems: SKDLength,
+}
+
+SKDTypeParam :: struct {
+	base:     SKDType,
+	name:     SKDString,
+	type:     ^SKDType, // null for type/space parameters
+	index:    SKDUint32,
+	bound:    SKDUint8,
+	n_values: SKDUint16,
+}
+
+SKDTypeFn :: struct {
+	base:      SKDType,
+	name:      SKDString,
+	signature: ^SKDType,
+	n_args:    SKDLength,
+}
+
+SKDTypeField :: struct {
+	type:   ^SKDType,
+	name:   SKDString,
+	offset: SKDUint32,
+	input:  SKDUint8, // 0 = data field, 1 + SKDIRContext = stage input
+}
+
+SKDTypeSig :: struct {
+	base:       SKDType,
+	result:     ^SKDType,
+	params:     ^^SKDType, // [regular..., contexts..., implicits...]
+	generics:   ^SKDArg,
+	consts:     SKDUint64, // bit i set when params[i] is a const param
+	n_params:   SKDUint16,
+	n_generics: SKDUint16,
+	implicits:  SKDUint8,  // count of trailing implicit params
+	contexts:   SKDUint8,  // count of 'with' context params before implicits
+}
+
+SKDTypeStruct :: struct {
+	base:         SKDType,
+	name:         SKDString,
+	args:         ^SKDArg,
+	contexts:     SKDUint32, // bitmask of SKDIRContext inputs in this struct tree
+	n_args:       SKDUint32,
+	operand:      SKDUint16, // [[operand(N)]] mask for image-sampling option structs
+	struct_flags: SKDUint8,  // SKDStructFlag
+	layout:       SKDUint8,  // SKDLayoutRule
+	n_fields:     SKDUint32,
+}
+
+SKDTypeEnum :: struct {
+	base:       SKDType,
+	name:       SKDString,
+	underlying: ^SKDType,
+	n_enums:    SKDLength,
+}
+
+SKDTypeRange :: struct {
+	low:      SKDUint64,
+	high:     SKDUint64,
+	position: SKDUint64,
+}
+
+SKDTypeDomain :: struct {
+	base:       SKDType,
+	name:       SKDString,
+	underlying: ^SKDType,
+	count:      SKDUint64, // total distinct values across all ranges, capped at 2^32
+	n_ranges:   SKDLength,
+}
+
+SKDStructSpec :: struct {
+	name:    SKDString,
+	fields:  SKDTypes,
+	names:   ^SKDString, // fields.length entries
+	inputs:  ^SKDUint8,  // optional; fields.length entries (0 or 1 + SKDIRContext)
+	args:    SKDArgs,
+	operand: SKDUint16,  // [[operand(N)]] mask for image-sampling option structs
+	flags:   SKDUint8,   // SKDStructFlag (BOUND, FEATURE; DATA is derived)
+	layout:  SKDLayoutRule,
+}
+
+SKDSigSpec :: struct {
+	result:    ^SKDType,
+	params:    SKDTypes,
+	generics:  SKDArgs,
+	consts:    SKDUint64,
+	implicits: SKDUint8,
+	contexts:  SKDUint8,
+	constant:  SKDBool,
 }
 
 SKDTypeTable :: struct {
-	allocator: ^SKDAllocator, // The backing allocator for this table
+	allocator: ^SKDAllocator,
 
 	types: struct {
-		table: SKDTable,  // backed by allocator, keys made by the first intern
-		keys:  ^^SKDType, // backed by allocator, keys made by the first intern
-	}, // backed by allocator, keys made by the first intern
+		table: SKDTable,
+		keys:  ^^SKDType,
+	},
 }
 
 SKDTypeCloner :: struct {
@@ -857,85 +989,102 @@ SKDTypeCloner :: struct {
 	different: ^SKDType,
 
 	clones: struct {
-		table:        SKDTable,  // by source, backed by a scratch arena of the context
-		keys, values: ^^SKDType, // by source, backed by a scratch arena of the context
-	}, // by source, backed by a scratch arena of the context
+		table:        SKDTable,
+		keys, values: ^^SKDType,
+	},
 
 	nominals: struct {
-		table:  SKDTable,   // each struct and enum once, by qualified name, backed by a scratch arena of the context
-		keys:   ^SKDString, // each struct and enum once, by qualified name, backed by a scratch arena of the context
-		values: ^^SKDType,  // each struct and enum once, by qualified name, backed by a scratch arena of the context
-	}, // each struct and enum once, by qualified name, backed by a scratch arena of the context
+		table:  SKDTable,
+		keys:   ^SKDString,
+		values: ^^SKDType,
+	},
 }
 
 @(default_calling_convention="c")
 foreign lib {
-	skd_type_fits_handle      :: proc(handle: ^SKDType, bits: ^SKDType) -> SKDBool ---
-	skd_type_void             :: proc() -> SKDType ---
-	skd_type_scalar           :: proc(kind: SKDScalarKind, bits: SKDUint32) -> SKDType ---
-	skd_type_space            :: proc(space: SKDSpace) -> SKDType ---
-	skd_type_compose          :: proc(kind: SKDTypeKind, parts: ^^SKDType, count: SKDLength) -> SKDType ---
-	skd_type_sequential       :: proc(seq: ^SKDSequentialType, kind: SKDTypeKind, elem: ^SKDType, count: SKDUint64) ---
-	skd_type_param            :: proc(name: SKDString, index: SKDUint32, bound: SKDBound) -> SKDType ---
-	skd_type_bound_name       :: proc(bound: SKDBound) -> SKDString ---
-	skd_type_bound_kinds      :: proc(bound: SKDBound) -> SKDUint32 ---
-	skd_type_bound_restrict   :: proc(bound: SKDBound, kinds: SKDUint32, found: ^SKDBound) -> SKDBool ---
-	skd_type_bound_find       :: proc(name: SKDString, bound: ^SKDBound) -> SKDBool ---
-	skd_type_bound_allows     :: proc(bound: SKDBound, type: ^SKDType) -> SKDBool ---
-	skd_type_is_space         :: proc(type: ^SKDType) -> SKDBool ---
-	skd_type_readable         :: proc(space: ^SKDType) -> SKDBool ---
-	skd_type_writable         :: proc(space: ^SKDType) -> SKDBool ---
-	skd_type_scalar_row       :: proc(scalar: SKDScalarType) -> SKDLength ---
-	skd_type_scalar_name      :: proc(scalar: SKDScalarType) -> SKDString ---
-	skd_type_space_name       :: proc(space: SKDSpace) -> SKDString ---
-	skd_type_space_find       :: proc(name: SKDString, space: ^SKDSpace) -> SKDBool ---
-	skd_type_builtin_at       :: proc(index: SKDLength, scalar: ^SKDScalarType, cols: ^SKDUint32, rows: ^SKDUint32) -> SKDBool ---
-	skd_type_derive           :: proc(type: ^SKDType) ---
-	skd_type_store            :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, value: ^SKDType, type: ^^SKDType) -> SKDBool ---
-	skd_type_table_init       :: proc(table: ^SKDTypeTable, allocator: ^SKDAllocator, seed: SKDHashSeed) ---
-	skd_type_intern           :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, value: SKDType, type: ^^SKDType) -> SKDBool ---
-	skd_type_adopt            :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, type: ^^SKDType) -> SKDBool ---
-	skd_type_intern_vector    :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, scalar: SKDScalarType, lanes: SKDUint32, type: ^^SKDType) -> SKDBool ---
-	skd_type_intern_matrix    :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, scalar: SKDScalarType, cols: SKDUint32, rows: SKDUint32, type: ^^SKDType) -> SKDBool ---
-	skd_type_intern_reference :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, target: ^SKDType, space: SKDSpace, type: ^^SKDType) -> SKDBool ---
-	skd_type_cloner_init      :: proc(cloner: ^SKDTypeCloner, ctx: ^SKDContext, table: ^SKDTypeTable) ---
-	skd_type_cloner_fini      :: proc(cloner: ^SKDTypeCloner) ---
-	skd_type_clone            :: proc(cloner: ^SKDTypeCloner, prefix: SKDString, source: ^SKDType, type: ^^SKDType) ---
-	skd_type_deduce           :: proc(ctx: ^SKDContext, pattern: ^SKDType, type: ^SKDType, bindings: ^SKDArg) -> SKDBool ---
-	skd_arg_equal             :: proc(a: SKDArg, b: SKDArg) -> SKDBool ---
-	skd_arg_allows            :: proc(param: ^SKDType, arg: SKDArg) -> SKDBool ---
-	skd_type_intern_signature :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, signature: ^SKDType, type: ^^SKDType) -> SKDBool ---
-	skd_type_substitute       :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, type: ^SKDType, bindings: ^SKDArg, result: ^^SKDType) ---
-	skd_type_component        :: proc(type: ^SKDType, scalar: ^SKDScalarType) -> SKDBool ---
-	skd_type_scalar_of        :: proc(type: ^SKDType) -> SKDScalarType ---
-	skd_type_length           :: proc(type: ^SKDType) -> SKDLength ---
-	skd_type_elem             :: proc(type: ^SKDType) -> ^SKDType ---
-	skd_type_member           :: proc(type: ^SKDType, index: SKDLength) -> ^SKDType ---
-	skd_type_name_count       :: proc(nominal: ^SKDType) -> SKDLength ---
-	skd_type_name             :: proc(nominal: ^SKDType, index: SKDLength) -> SKDString ---
-	skd_type_params           :: proc(type: ^SKDType) -> SKDTypes ---
-	skd_type_arguments        :: proc(signature: ^SKDType) -> SKDLength ---
-	skd_type_takes_functions  :: proc(signature: ^SKDType) -> SKDBool ---
-	skd_type_generics         :: proc(type: ^SKDType) -> SKDArgs ---
-	skd_type_static_first     :: proc(signature: ^SKDType, functions: ^SKDLength) -> SKDLength ---
-	skd_type_constants        :: proc(signature: ^SKDType) -> SKDLength ---
-	skd_type_constant_index   :: proc(signature: ^SKDType, generic: SKDLength) -> SKDLength ---
-	skd_type_product          :: proc(lhs: ^SKDType, rhs: ^SKDType, cols: ^SKDArg, rows: ^SKDArg) -> SKDBool ---
-	skd_type_scalar_part      :: proc(type: ^SKDType) -> ^SKDType ---
-	skd_type_kinds            :: proc(type: ^SKDType) -> SKDUint32 ---
-	skd_type_domain_compare   :: proc(scalar: SKDScalarType, a: SKDUint64, b: SKDUint64) -> SKDSint32 ---
-	skd_type_domain_count     :: proc(domain: ^SKDType) -> SKDUint64 ---
-	skd_type_domain_find      :: proc(domain: ^SKDType, value: SKDUint64, position: ^SKDUint64) -> SKDBool ---
-	skd_type_key_find         :: proc(keys: ^SKDType, value: SKDUint64, position: ^SKDUint64) -> SKDBool ---
-	skd_type_key_count        :: proc(keys: ^SKDType) -> SKDUint64 ---
-	skd_type_enum_find        :: proc(enumeration: ^SKDType, value: SKDSint64, position: ^SKDUint64) -> SKDBool ---
-	skd_type_index            :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, type: ^SKDType) -> SKDBool ---
-	skd_type_is_runtime_sized :: proc(type: ^SKDType) -> SKDBool ---
-	skd_type_hash             :: proc(hash: SKDUint64, type: ^SKDType) -> SKDUint64 ---
-	skd_type_print            :: proc(stream: ^SKDStream, type: ^SKDType) ---
-	skd_type_print_open       :: proc(stream: ^SKDStream, type: ^SKDType, open: ^SKDTypes) ---
-	skd_type_print_generics   :: proc(stream: ^SKDStream, generics: SKDArgs) ---
-	skd_type_print_arg        :: proc(stream: ^SKDStream, arg: SKDArg) ---
+	// Generic child/content/count queries (out-of-line in skd_type.c).
+	skd_type_part_count_       :: proc(type: ^SKDType) -> SKDLength ---
+	skd_type_part_             :: proc(type: ^SKDType, index: SKDLength) -> ^SKDType ---
+	skd_type_arg_count_        :: proc(type: ^SKDType) -> SKDLength ---
+	skd_type_arg_              :: proc(type: ^SKDType, index: SKDLength) -> SKDArg ---
+	skd_type_generics_         :: proc(type: ^SKDType) -> SKDArgs ---
+	skd_type_contents_         :: proc(type: ^SKDType) -> SKDUint32 ---
+	skd_type_leaves_           :: proc(type: ^SKDType) -> SKDUint32 ---
+	skd_type_nodes_            :: proc(type: ^SKDType) -> SKDUint32 ---
+	skd_type_component         :: proc(type: ^SKDType, scalar: ^SKDScalarType) -> SKDBool ---
+	skd_type_scalar_of         :: proc(type: ^SKDType) -> SKDScalarType ---
+	skd_type_length            :: proc(type: ^SKDType) -> SKDLength ---
+	skd_type_fits_kind         :: proc(type: ^SKDType) -> SKDBool ---
+	skd_type_elem              :: proc(type: ^SKDType) -> ^SKDType ---
+	skd_type_member            :: proc(type: ^SKDType, index: SKDLength) -> ^SKDType ---
+	skd_type_name_count        :: proc(nominal: ^SKDType) -> SKDLength ---
+	skd_type_name              :: proc(nominal: ^SKDType, index: SKDLength) -> SKDString ---
+	skd_type_dimension_row     :: proc(dimensions: SKDUint32) -> SKDImageDimension ---
+	skd_type_fits_handle       :: proc(handle: ^SKDType, bits: ^SKDType) -> SKDBool ---
+	skd_type_scalar            :: proc(kind: SKDScalarKind, bits: SKDUint32) -> ^SKDType ---
+	skd_type_scalar_builtin    :: proc(scalar: SKDScalarType) -> ^SKDType ---
+	skd_type_scalar_row        :: proc(scalar: SKDScalarType) -> SKDLength ---
+	skd_type_scalar_name       :: proc(scalar: SKDScalarType) -> SKDString ---
+	skd_type_space             :: proc(space: SKDSpace) -> ^SKDType ---
+	skd_type_space_name        :: proc(space: SKDSpace) -> SKDString ---
+	skd_type_space_find        :: proc(name: SKDString, space: ^SKDSpace) -> SKDBool ---
+	skd_type_bound_name        :: proc(bound: SKDBound) -> SKDString ---
+	skd_type_bound_kinds       :: proc(bound: SKDBound) -> SKDUint32 ---
+	skd_type_bound_restrict    :: proc(bound: SKDBound, kinds: SKDUint32, found: ^SKDBound) -> SKDBool ---
+	skd_type_bound_find        :: proc(name: SKDString, bound: ^SKDBound) -> SKDBool ---
+	skd_type_bound_allows      :: proc(bound: SKDBound, type: ^SKDType) -> SKDBool ---
+	skd_type_is_space          :: proc(type: ^SKDType) -> SKDBool ---
+	skd_type_readable          :: proc(space: ^SKDType) -> SKDBool ---
+	skd_type_writable          :: proc(space: ^SKDType) -> SKDBool ---
+	skd_type_builtin_at        :: proc(index: SKDLength, scalar: ^SKDScalarType, cols: ^SKDUint32, rows: ^SKDUint32) -> SKDBool ---
+	skd_type_product           :: proc(lhs: ^SKDType, rhs: ^SKDType, cols: ^SKDArg, rows: ^SKDArg) -> SKDBool ---
+	skd_type_scalar_part       :: proc(type: ^SKDType) -> ^SKDType ---
+	skd_type_kinds             :: proc(type: ^SKDType) -> SKDUint32 ---
+	skd_type_domain_compare    :: proc(scalar: SKDScalarType, a: SKDUint64, b: SKDUint64) -> SKDSint32 ---
+	skd_type_domain_count      :: proc(domain: ^SKDType) -> SKDUint64 ---
+	skd_type_domain_at         :: proc(domain: ^SKDType, position: SKDUint64) -> SKDUint64 ---
+	skd_type_domain_find       :: proc(domain: ^SKDType, value: SKDUint64, position: ^SKDUint64) -> SKDBool ---
+	skd_type_domain_find_range :: proc(domain: ^SKDType, low: SKDUint64, high: SKDUint64, first: ^SKDUint64, last: ^SKDUint64) -> SKDBool ---
+	skd_type_key_find          :: proc(keys: ^SKDType, value: SKDUint64, position: ^SKDUint64) -> SKDBool ---
+	skd_type_key_count         :: proc(keys: ^SKDType) -> SKDUint64 ---
+	skd_type_enum_find         :: proc(enumeration: ^SKDType, value: SKDSint64, position: ^SKDUint64) -> SKDBool ---
+	skd_type_next_run          :: proc(keys: ^SKDType, cursor: ^SKDLength, position: ^SKDUint64, run: ^SKDRange) -> SKDBool ---
+
+	// Interning, construction, cloning, substitution, and image helpers.
+	skd_type_table_init     :: proc(table: ^SKDTypeTable, allocator: ^SKDAllocator, seed: SKDHashSeed) ---
+	skd_type_adopt          :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_counted :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, kind: SKDTypeKind, elem: ^SKDType, count: SKDArg, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_vector  :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, scalar: SKDScalarType, lanes: SKDUint32, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_matrix  :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, scalar: SKDScalarType, cols: SKDUint32, rows: SKDUint32, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_array   :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, elem: ^SKDType, count: SKDUint64, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_table   :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, key: ^SKDType, elem: ^SKDType, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_ref     :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, target: ^SKDType, space: SKDSpace, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_ref_in  :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, target: ^SKDType, space: ^SKDType, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_image   :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, texel: ^SKDType, info: SKDImageInfo, layers: SKDArg, samples: SKDArg, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_tuple   :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, elems: ^^SKDType, count: SKDLength, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_param   :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, name: SKDString, index: SKDUint32, bound: SKDBound, held: ^SKDType, values: SKDRanges, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_fn      :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, signature: ^SKDType, name: SKDString, args: SKDArgs, type: ^^SKDType) -> SKDBool ---
+	skd_type_intern_sig     :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, signature: ^SKDType, type: ^^SKDType) -> SKDBool ---
+	skd_type_make_sig       :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, spec: ^SKDSigSpec, type: ^^SKDType) -> SKDBool ---
+	skd_type_make_struct    :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, allocator: ^SKDAllocator, spec: ^SKDStructSpec, type: ^^SKDType) -> SKDBool ---
+	skd_type_make_enum      :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, allocator: ^SKDAllocator, name: SKDString, underlying: ^SKDType, enums: SKDEnums, type: ^^SKDType) -> SKDBool ---
+	skd_type_make_domain    :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, allocator: ^SKDAllocator, name: SKDString, underlying: ^SKDType, ranges: SKDRanges, type: ^^SKDType) -> SKDBool ---
+	skd_type_header_size    :: proc(kind: SKDTypeKind) -> SKDLength ---
+	skd_type_byte_size      :: proc(type: ^SKDType) -> SKDLength ---
+	skd_type_checked_size   :: proc(type: ^SKDType, limit: SKDLength, size: ^SKDLength) -> SKDBool ---
+	skd_type_finish         :: proc(type: ^SKDType) ---
+	skd_type_cloner_init    :: proc(cloner: ^SKDTypeCloner, ctx: ^SKDContext, table: ^SKDTypeTable) ---
+	skd_type_cloner_fini    :: proc(cloner: ^SKDTypeCloner) ---
+	skd_type_clone          :: proc(cloner: ^SKDTypeCloner, prefix: SKDString, source: ^SKDType, type: ^^SKDType) ---
+	skd_type_deduce         :: proc(ctx: ^SKDContext, pattern: ^SKDType, type: ^SKDType, bindings: ^SKDArg) -> SKDBool ---
+	skd_arg_equal           :: proc(a: SKDArg, b: SKDArg) -> SKDBool ---
+	skd_arg_allows          :: proc(param: ^SKDType, arg: SKDArg) -> SKDBool ---
+	skd_type_substitute     :: proc(table: ^SKDTypeTable, ctx: ^SKDContext, type: ^SKDType, bindings: ^SKDArg, result: ^^SKDType) ---
+	skd_type_hash           :: proc(hash: SKDUint64, type: ^SKDType) -> SKDUint64 ---
+	skd_type_print          :: proc(stream: ^SKDStream, type: ^SKDType) ---
+	skd_type_print_open     :: proc(stream: ^SKDStream, type: ^SKDType, open: ^SKDTypes) ---
+	skd_type_print_generics :: proc(stream: ^SKDStream, generics: SKDArgs) ---
+	skd_type_print_arg      :: proc(stream: ^SKDStream, arg: SKDArg) ---
 }
 
 SKDOperator :: enum i32 {
@@ -966,6 +1115,13 @@ SKDOperator :: enum i32 {
 	AT     = 24,
 }
 
+SKDOperatorRow :: struct {
+	name:     SKDString,
+	kinds:    SKDUint8,
+	enums:    SKDBool,
+	matrices: SKDBool,
+}
+
 SKDConst :: struct {
 	type:   ^SKDType,
 	values: SKDLanes,
@@ -973,25 +1129,38 @@ SKDConst :: struct {
 
 @(default_calling_convention="c")
 foreign lib {
-	skd_operator_name       :: proc(op: SKDOperator) -> SKDString ---
-	skd_const_parse_integer :: proc(text: SKDString, value: ^SKDUint64) -> SKDBool ---
-	skd_const_parse         :: proc(text: SKDString, type: ^SKDType) -> SKDUint64 ---
-	skd_const_truncate      :: proc(text: SKDString, negate: SKDBool, magnitude: ^SKDUint64) -> SKDBool ---
-	skd_const_offset        :: proc(type: ^SKDType, index: SKDLength) -> SKDLength ---
-	skd_const_init          :: proc(ctx: ^SKDContext, constant: ^SKDConst, allocator: ^SKDAllocator, type: ^SKDType) -> SKDBool ---
-	skd_const_copy          :: proc(out: ^SKDConst, offset: SKDLength, _in: ^SKDConst) -> SKDLength ---
-	skd_const_normalize     :: proc(type: ^SKDType, value: SKDUint64) -> SKDUint64 ---
-	skd_const_round         :: proc(type: ^SKDType, lane: SKDUint64) -> SKDUint64 ---
-	skd_const_real          :: proc(type: ^SKDType, value: SKDFloat64) -> SKDUint64 ---
-	skd_const_number        :: proc(type: ^SKDType, number: SKDSint64) -> SKDUint64 ---
-	skd_const_instantiate   :: proc(generic: SKDUint64, param: ^SKDType, type: ^SKDType) -> SKDUint64 ---
-	skd_const_lookup        :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, table: ^SKDConst, key: ^SKDConst, result: ^SKDConst, error: ^SKDString) -> SKDStatus ---
-	skd_const_swizzle       :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, base: ^SKDConst, components: SKDString, type: ^SKDType, result: ^SKDConst) -> SKDBool ---
-	skd_const_pack          :: proc(single: SKDUint64, half: SKDUint64) -> SKDUint64 ---
-	skd_const_encode        :: proc(scalar: SKDScalarType, value: SKDUint64) -> SKDUint64 ---
-	skd_const_decode        :: proc(scalar: SKDScalarType, bits: SKDUint64) -> SKDUint64 ---
-	skd_const_store         :: proc(type: ^SKDType, at: ^SKDUint8, lanes: ^SKDUint64, i: ^SKDLength) ---
-	skd_const_load          :: proc(type: ^SKDType, at: ^SKDUint8, lanes: ^SKDUint64, i: ^SKDLength) ---
+	skd_operator_row :: proc(op: SKDOperator) -> ^SKDOperatorRow ---
+}
+
+// Radix accepting any literal prefix: 0b, 0o, 0x, or none.
+SKD_CONST_RADIX_ANY :: 0
+
+@(default_calling_convention="c")
+foreign lib {
+	// Integer literal parser. False on mismatched radix, invalid digit, no digits, or overflow.
+	skd_const_parse_integer :: proc(text: SKDString, radix: SKDUint32, value: ^SKDUint64) -> SKDBool ---
+
+	// Real literal parser, rounding to nearest into bits of type. Prefixed literals parse as integers.
+	// False on malformed text.
+	skd_const_parse :: proc(text: SKDString, radix: SKDUint32, type: ^SKDType, bits: ^SKDUint64) -> SKDBool ---
+
+	// Real literal truncated toward zero to integer magnitude. False when out of range.
+	skd_const_truncate    :: proc(text: SKDString, negate: SKDBool, magnitude: ^SKDUint64) -> SKDBool ---
+	skd_const_offset      :: proc(type: ^SKDType, index: SKDLength) -> SKDLength ---
+	skd_const_init        :: proc(ctx: ^SKDContext, constant: ^SKDConst, allocator: ^SKDAllocator, type: ^SKDType) -> SKDBool ---
+	skd_const_copy        :: proc(out: ^SKDConst, offset: SKDLength, _in: ^SKDConst) -> SKDLength ---
+	skd_const_normalize   :: proc(type: ^SKDType, value: SKDUint64) -> SKDUint64 ---
+	skd_const_round       :: proc(type: ^SKDType, lane: SKDUint64) -> SKDUint64 ---
+	skd_const_real        :: proc(type: ^SKDType, value: SKDFloat64) -> SKDUint64 ---
+	skd_const_number      :: proc(type: ^SKDType, number: SKDSint64) -> SKDUint64 ---
+	skd_const_instantiate :: proc(generic: SKDUint64, param: ^SKDType, type: ^SKDType) -> SKDUint64 ---
+	skd_const_lookup      :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, table: ^SKDConst, key: ^SKDConst, result: ^SKDConst, error: ^SKDString) -> SKDStatus ---
+	skd_const_swizzle     :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, base: ^SKDConst, components: SKDString, type: ^SKDType, result: ^SKDConst) -> SKDBool ---
+	skd_const_pack        :: proc(single: SKDUint64, half: SKDUint64) -> SKDUint64 ---
+	skd_const_encode      :: proc(scalar: SKDScalarType, value: SKDUint64) -> SKDUint64 ---
+	skd_const_decode      :: proc(scalar: SKDScalarType, bits: SKDUint64) -> SKDUint64 ---
+	skd_const_store       :: proc(type: ^SKDType, at: ^SKDUint8, lanes: ^SKDUint64, i: ^SKDLength) ---
+	skd_const_load        :: proc(type: ^SKDType, at: ^SKDUint8, lanes: ^SKDUint64, i: ^SKDLength) ---
 }
 
 SKDStreamRead  :: proc "c" (stream: ^SKDStream, offset: SKDOffset, data: rawptr, length: SKDUint64, transferred: ^SKDUint64) -> SKDStatus
@@ -1036,15 +1205,12 @@ SKDBufferStream :: struct {
 foreign lib {
 	skd_stream_init          :: proc(stream: ^SKDStream, read: SKDStreamRead, write: SKDStreamWrite) ---
 	skd_stream_display       :: proc(stream: ^SKDStream, data: rawptr, tag: SKDUint32) ---
-	skd_stream_fail          :: proc(stream: ^SKDStream, status: SKDStatus) ---
 	skd_stream_seek          :: proc(stream: ^SKDStream, offset: SKDOffset) ---
 	skd_stream_read_at       :: proc(stream: ^SKDStream, offset: SKDOffset, data: rawptr, length: SKDUint64) -> SKDUint64 ---
 	skd_stream_write_at      :: proc(stream: ^SKDStream, offset: SKDOffset, data: rawptr, length: SKDUint64) ---
 	skd_stream_read          :: proc(stream: ^SKDStream, data: rawptr, length: SKDUint64) -> SKDUint64 ---
 	skd_stream_read_exact_at :: proc(stream: ^SKDStream, offset: SKDOffset, data: rawptr, length: SKDUint64) ---
 	skd_stream_read_exact    :: proc(stream: ^SKDStream, data: rawptr, length: SKDUint64) ---
-	skd_stream_read_u8       :: proc(stream: ^SKDStream) -> SKDUint8 ---
-	skd_stream_read_u16      :: proc(stream: ^SKDStream) -> SKDUint16 ---
 	skd_stream_read_u32      :: proc(stream: ^SKDStream) -> SKDUint32 ---
 	skd_stream_read_u64      :: proc(stream: ^SKDStream) -> SKDUint64 ---
 	skd_stream_write         :: proc(stream: ^SKDStream, data: rawptr, length: SKDUint64) ---
@@ -1059,6 +1225,7 @@ foreign lib {
 	skd_stream_print_s64     :: proc(stream: ^SKDStream, value: SKDSint64) ---
 	skd_stream_print_base    :: proc(stream: ^SKDStream, value: SKDUint64, base: SKDUint32, digits: SKDUint32) ---
 	skd_stream_print_repeat  :: proc(stream: ^SKDStream, _c: SKDUint8, count: SKDLength) ---
+	skd_stream_print_quoted  :: proc(stream: ^SKDStream, text: SKDString) -> ^SKDStream ---
 	skd_memory_stream_init   :: proc(memory_stream: ^SKDMemoryStream, memory: SKDString) -> ^SKDStream ---
 	skd_file_stream_init     :: proc(file_stream: ^SKDFileStream, filesystem: ^SKDFilesystem, file: ^SKDFile) -> ^SKDStream ---
 	skd_buffer_stream_init   :: proc(buffer_stream: ^SKDBufferStream, ctx: ^SKDContext, allocator: ^SKDAllocator) -> ^SKDStream ---
@@ -1101,6 +1268,14 @@ foreign lib {
 	skd_fmt_ :: proc(stream: ^SKDStream, format: SKDString, args: ^SKDAny, count: SKDLength) -> SKDBool ---
 }
 
+// Scratch memory of one execute, released together when the execute returns or raises.
+SKDStack :: struct {
+	ctx:   ^SKDContext,
+	arena: ^SKDArena,
+}
+
+SKDExecute :: proc "c" (stack: ^SKDStack, udata: rawptr)
+
 SKDSpan :: struct {
 	name:  SKDString,
 	begin: SKDUint64,
@@ -1114,6 +1289,7 @@ SKDContext :: struct {
 	except:   ^SKDExceptHandling,
 	env:      ^SKDExcept,
 	spans:    ^SKDSpan,        // backed by the system's allocator
+	open:     ^SKDUint32,      // spans not ended yet, innermost last, backed by the system's allocator
 	acquired: ^SKDArena,       // acquired scratch arenas, backed by the system's allocator
 	free:     ^SKDArena,       // released scratch arenas with the first chunk still allocated, backed by the system's allocator
 	message:  SKDBufferStream, // backed by the system's allocator
@@ -1127,7 +1303,7 @@ SKDContext :: struct {
 foreign lib {
 	skd_context_init    :: proc(ctx: ^SKDContext, system: ^SKDSystem, reporter: ^SKDReporter) -> SKDBool ---
 	skd_report_         :: proc(ctx: ^SKDContext, diag: SKDDiagnostic, format: SKDString, args: ^SKDAny, count: SKDLength) ---
-	skd_context_execute :: proc(ctx: ^SKDContext, fn: proc "c" (udata: rawptr), udata: rawptr) -> SKDStatus ---
+	skd_context_execute :: proc(ctx: ^SKDContext, fn: SKDExecute, udata: rawptr) -> SKDStatus ---
 	skd_raise           :: proc(ctx: ^SKDContext, status: SKDStatus) -> SKDBool ---
 	skd_profile_begin   :: proc(ctx: ^SKDContext, name: SKDString) ---
 	skd_profile_end     :: proc(ctx: ^SKDContext, status: SKDStatus) -> SKDStatus ---
@@ -1208,8 +1384,13 @@ SKDIRModules :: struct {
 	length: SKDLength,
 }
 
-SKDIRVisit  :: proc "c" (udata: rawptr, inst: ^SKDIRInst) -> SKDBool
-SKDIRLocate :: proc "c" (udata: rawptr, at: SKDLocation) -> SKDDiagnostic
+SKDIRVisit    :: proc "c" (udata: rawptr, inst: ^SKDIRInst) -> SKDBool
+SKDIRLocateFn :: proc "c" (udata: rawptr, at: SKDLocation) -> SKDDiagnostic
+
+SKDIRLocate :: struct {
+	fn:    SKDIRLocateFn,
+	udata: rawptr,
+}
 
 SKDIROpcode :: enum i32 {
 	NOP                = 0,
@@ -1579,41 +1760,141 @@ SKDIRDemand :: enum i32 {
 	CANON   = 23, // the bits read from the result when all are exponent bits, or every bit
 }
 
-SKD_IR_VERIFY_FLOAT   :: 8
-SKD_IR_VERIFY_INT     :: 6
-SKD_IR_VERIFY_NUMBER  :: 14
-SKD_IR_VERIFY_SINT    :: 2
-SKD_IR_VERIFY_BOOL    :: 1
-SKD_IR_VERIFY_UINT    :: 4
-SKD_IR_VERIFY_BITWISE :: 7
-SKD_IR_VERIFY_ANY     :: 15
+SKDIRTyping :: enum i32 {
+	ANY            = 0,
+	CONTROL        = 1,
+	SAME           = 2,
+	SAME_W32       = 3,
+	SAME_MATRIX    = 4,
+	SAME_SPLAT     = 5,
+	BFE            = 6,
+	BFI            = 7,
+	COMPARE        = 8,
+	CLASSIFY       = 9,
+	NURI           = 10,
+	INDUCTION      = 11,
+	LATCH          = 12,
+	POWER          = 13,
+	DOT            = 14,
+	CROSS          = 15,
+	PRODUCT        = 16,
+	TRANSPOSE      = 17,
+	MEMBER         = 18,
+	RANK           = 19,
+	REDUCE         = 20,
+	SELECT         = 21,
+	CONVERT        = 22,
+	BITCAST        = 23,
+	CONSTRUCT      = 24,
+	EXTRACT        = 25,
+	INSERT         = 26,
+	SHUFFLE        = 27,
+	ALLOCA         = 28,
+	GLOBAL         = 29,
+	ACCESS         = 30,
+	LOAD           = 31,
+	STORE          = 32,
+	TEXEL          = 33,
+	IMGLOAD        = 34,
+	IMGSTORE       = 35,
+	INPUT          = 36,
+	LAYER          = 37,
+	SAMPLED        = 38,
+	SLOT           = 39,
+	SAMPLE         = 40,
+	QUERYLOD       = 41,
+	QUERY          = 42,
+	CALL           = 43,
+	CALL_CONST     = 44,
+	PICK           = 45,
+	ABSDIFF        = 46,
+	DETERMINANT    = 47,
+	INVERSE        = 48,
+	ILOGB          = 49,
+	LDEXP          = 50,
+	LENGTH         = 51,
+	DISTANCE       = 52,
+	REFRACT        = 53,
+	PACK2          = 54,
+	PACK3          = 55,
+	PACK4          = 56,
+	UNPACK2        = 57,
+	UNPACK3        = 58,
+	UNPACK4        = 59,
+	PACKHALF       = 60,
+	UNPACKHALF     = 61,
+	DOT4ADD        = 62,
+	DOT2ADD        = 63,
+	FREXP          = 64,
+	ELECT          = 65,
+	ALLEQUAL       = 66,
+	BALLOT         = 67,
+	BALLOTBIT      = 68,
+	BALLOTCOUNT    = 69,
+	BROADCASTFIRST = 70,
+	BROADCAST      = 71,
+	RETURN         = 72,
+	PHI            = 73,
+	BRANCH         = 74,
+	ATOMIC         = 75,
+	COUNT          = 76,
+}
 
-SKDIRTypes :: enum i32 {
-	SAME    = 1,
-	SPLAT   = 2,
-	MATRIX  = 4,
-	W32     = 8,
-	COMPARE = 16,
+SKDIROperandType :: struct {
+	type:    ^SKDType,
+	value:   SKDUint64,
+	literal: SKDBool,
+}
+
+SKDIRInstTypes :: struct {
+	operands:  ^SKDIROperandType,
+	results:   ^^SKDType,
+	named:     ^SKDType,
+	opcode:    SKDUint32,
+	count:     SKDLength,
+	n_results: SKDLength,
+}
+
+SKDIRArgKind :: enum i32 {
+	VALUE = 0,
+	FIELD = 1,
+	MASK  = 2,
+	TYPE  = 3,
+}
+
+SKDIRArgOperand :: struct {
+	kind:  SKDIRArgKind,
+	param: SKDUint32,
+	field: SKDUint32,
+	mask:  SKDUint32,
+}
+
+SKDIRScope :: enum i32 {
+	DISPATCH  = 0,
+	WORKGROUP = 1,
+	SIMDGROUP = 2,
+	THREAD    = 3,
 }
 
 SKDIROpcodeRow :: struct {
-	name:     SKDString,
-	commutes: SKDBool,
-	effect:   SKDUint8,
-	op:       SKDOperator,
-	pick:     SKDUint8,
-	results:  SKDUint8,
-	least:    SKDUint8,
-	most:     SKDUint8,
-	types:    SKDUint8,
-	kinds:    SKDUint8,
-	at:       SKDUint8,
-	phase:    SKDUint8,
-	demand:   SKDUint8,
-	dense:    SKDUint16,
-	plain:    SKDUint16,
-	scope:    SKDUint8,
-	stages:   SKDUint8,
+	name:       SKDString,
+	commutes:   SKDBool,
+	effect:     SKDUint8,
+	op:         SKDOperator,
+	results:    SKDUint8,
+	least:      SKDUint8,
+	most:       SKDUint8,
+	typing:     SKDUint8,
+	kinds:      SKDUint8,
+	fixed:      SKDUint8,
+	phase:      SKDIRPhase,
+	demand:     SKDUint8,
+	dense:      SKDUint16,
+	uncompared: SKDUint16,
+	scope:      SKDIRScope,
+	stages:     SKDUint8,
+	image:      SKDUint8,
+	decided:    SKDUint8,
 }
 
 SKDIRFastBit :: enum i32 {
@@ -1705,17 +1986,41 @@ SKDIRBind :: enum i32 {
 	IMAGE     = 6,
 	TEXTURE   = 7,
 	SAMPLER   = 8,
-	BUILTIN   = 9,
-	HEAP      = 10,
-	CONTEXT   = 11,
-	COUNT     = 12,
+	IMMEDIATE = 9,
+	BUILTIN   = 10,
+	HEAP      = 11,
+	CONTEXT   = 12,
+	COUNT     = 13,
 }
 
 SKDIRSet :: enum i32 {
-	BUFFERS  = 0,
-	TEXTURES = 1,
-	SAMPLERS = 2,
-	NONE     = 3,
+	BUFFERS    = 0,
+	TEXTURES   = 1,
+	SAMPLERS   = 2,
+	IMMEDIATES = 3,
+	NONE       = 4,
+}
+
+SKDIRContextRow :: struct {
+	name:   SKDString,
+	type:   SKDString,
+	stages: SKDUint8, // stages that read the context parameter, one bit per stage
+}
+
+SKDIRBuiltinRow :: struct {
+	name:   SKDString,
+	type:   SKDString,
+	length: SKDUint32,
+	stages: SKDUint8, // stages that write the builtin, one bit per stage
+}
+
+SKDIRBindRow :: struct {
+	name:    SKDString,
+	inputs:  SKDUint8,
+	outputs: SKDUint8,
+	set:     SKDIRSet,
+	space:   SKDSpace,
+	layout:  SKDLayoutRule,
 }
 
 SKDIRHandle :: enum i32 {
@@ -1730,15 +2035,19 @@ SKDIRInterpolate :: enum i32 {
 	SMOOTH         = 0,
 	FLAT           = 1,
 	NO_PERSPECTIVE = 2,
-	CENTROID       = 3,
-	COUNT          = 4,
+	COUNT          = 3,
 }
 
-SKDIRScope :: enum i32 {
-	DISPATCH  = 0,
-	WORKGROUP = 1,
-	SIMDGROUP = 2,
-	THREAD    = 3,
+SKDIRSampling :: enum i32 {
+	CENTER   = 0,
+	CENTROID = 1,
+	SAMPLE   = 2,
+	COUNT    = 3,
+}
+
+@(default_calling_convention="c")
+foreign lib {
+	skd_ir_is_sampled :: proc(interpolate: SKDIRInterpolate) -> SKDBool ---
 }
 
 SKDIRSemantics :: enum i32 {
@@ -1752,6 +2061,31 @@ SKDIRSemantics :: enum i32 {
 	RELEASES        = 12,
 	ORDERS          = 14,
 	MEMORY          = 2368,
+}
+
+SKDIRWord :: enum i32 {
+	VALUE       = 0,
+	LITERAL     = 1,
+	BLOCK       = 2,
+	TARGET      = 3,
+	EDGE        = 4,
+	OPERATOR    = 5,
+	IMAGE       = 6,
+	GLOBAL      = 7,
+	FUNCTION    = 8,
+	CALLEE      = 9,
+	NAMED       = 10,
+	CONTEXT     = 11,
+	EXECUTION   = 12,
+	SCOPE       = 13,
+	SCAN        = 14,
+	DIRECTION   = 15,
+	CLUSTER     = 16,
+	ORDER       = 17,
+	LOAD_ORDER  = 18,
+	STORE_ORDER = 19,
+	FENCE_ORDER = 20,
+	COUNT       = 21,
 }
 
 SKDIRScan :: enum i32 {
@@ -1785,6 +2119,7 @@ SKDIRInline :: enum i32 {
 	AUTO   = 0,
 	NEVER  = 1,
 	ALWAYS = 2,
+	COUNT  = 3,
 }
 
 SKDIRLinkage :: enum i32 {
@@ -1797,6 +2132,67 @@ SKDIRStorage :: enum i32 {
 	CONSTANT  = 0,
 	WORKGROUP = 1,
 	BOUND     = 2,
+}
+
+SKDIRFormat :: enum i32 {
+	NONE         = 0,
+	RGBA_F32     = 1,
+	RGBA_F16     = 2,
+	R_F32        = 3,
+	RGBA_UNORM8  = 4,
+	RGBA_SNORM8  = 5,
+	RG_F32       = 6,
+	RG_F16       = 7,
+	R11G11B10    = 8,
+	R_F16        = 9,
+	RGBA_UNORM16 = 10,
+	RGB10A2      = 11,
+	RG_UNORM16   = 12,
+	RG_UNORM8    = 13,
+	R_UNORM16    = 14,
+	R_UNORM8     = 15,
+	RGBA_SNORM16 = 16,
+	RG_SNORM16   = 17,
+	RG_SNORM8    = 18,
+	R_SNORM16    = 19,
+	R_SNORM8     = 20,
+	RGBA_I32     = 21,
+	RGBA_I16     = 22,
+	RGBA_I8      = 23,
+	R_I32        = 24,
+	RG_I32       = 25,
+	RG_I16       = 26,
+	RG_I8        = 27,
+	R_I16        = 28,
+	R_I8         = 29,
+	RGBA_U32     = 30,
+	RGBA_U16     = 31,
+	RGBA_U8      = 32,
+	R_U32        = 33,
+	RGB10A2UI    = 34,
+	RG_U32       = 35,
+	RG_U16       = 36,
+	RG_U8        = 37,
+	R_U16        = 38,
+	R_U8         = 39,
+	COUNT        = 40,
+}
+
+SKDIRFormatAPI :: enum i32 {
+	GLSL  = 1,
+	ES    = 2,
+	SPIRV = 4,
+	AIR   = 8,
+	DXIL  = 16,
+	NO_ES = 29,
+	ALL   = 31,
+}
+
+SKDIRFormatRow :: struct {
+	name:     SKDString,
+	kind:     SKDScalarKind,
+	extended: SKDBool,
+	apis:     SKDUint8,
 }
 
 SKDIRValue :: SKDUint32
@@ -1812,8 +2208,9 @@ SKD_IR_FILE_NONE     :: 0xffffffff
 SKD_IR_TEMPLATE_NONE :: 0xffffffff
 
 // Maximum number of operands or results of one instruction.
-SKD_IR_LIMIT  :: 255
-SKD_IR_PARAMS :: (SKD_IR_LIMIT-2)
+SKD_IR_LIMIT    :: 255
+SKD_IR_IMPLICIT :: 32
+SKD_IR_PARAMS   :: (SKD_IR_LIMIT-1-SKD_IR_IMPLICIT)
 
 // Maximum number of samples of a multisampled image.
 SKD_IR_SAMPLE_LIMIT :: 64
@@ -1825,6 +2222,19 @@ SKDIRImageOperand :: enum i32 {
 	OFFSET  = 8,
 	OFFSETS = 32,
 	CLAMP   = 128,
+}
+
+SKD_IR_IMAGE_COORDINATE_LANES :: 0
+SKD_IR_IMAGE_OPERAND_COUNT    :: 6
+
+SKDIRImageOperandRow :: struct {
+	bit:        SKDUint32,
+	operands:   SKDUint32,
+	kinds:      SKDUint32,
+	lanes:      SKDUint32,
+	elements:   SKDUint32,
+	dimensions: SKDUint32,
+	constant:   SKDBool,
 }
 
 SKD_IR_OPCODE_MASK   :: 0x7fff
@@ -1872,17 +2282,28 @@ SKDIROperand :: struct {
 	wide:    SKDBool,
 }
 
+SKD_IR_BIND_FORMAT_SHIFT :: 2
+SKD_IR_BIND_INDEX        :: 1
+SKD_IR_BIND_INVARIANT    :: 2
+
 SKDIRBinding :: struct {
 	number:      SKDUint32,
 	kind:        SKDUint8,
 	interpolate: SKDUint8,
-	index:       SKDUint8,
+	sampling:    SKDUint8,
+	flags:       SKDUint8, // SKD_IR_BIND_INDEX, SKD_IR_BIND_INVARIANT, or SKDIRFormat << 2 on images
 }
 
 SKDIRBindCounts :: struct {
-	constants: SKDUint64,
-	textures:  SKDUint64,
-	samplers:  SKDUint64,
+	constants:  SKDUint64,
+	textures:   SKDUint64,
+	samplers:   SKDUint64,
+	immediates: SKDUint64,
+}
+
+SKDIRImmediate :: struct {
+	offset: SKDUint64,
+	type:   ^SKDType,
 }
 
 SKDIRCallee :: struct {
@@ -1898,7 +2319,12 @@ SKDIRSymbolKind :: enum i32 {
 	COUNT    = 4,
 }
 
-SKDIRRemap :: proc "c" (udata: rawptr, kind: SKDIRSymbolKind, id: SKDUint32) -> SKDUint32
+SKDIRRemapFn :: proc "c" (udata: rawptr, kind: SKDIRSymbolKind, id: SKDUint32) -> SKDUint32
+
+SKDIRRemap :: struct {
+	fn:    SKDIRRemapFn,
+	udata: rawptr,
+}
 
 SKDIRSymbol :: struct {
 	name:     SKDString,
@@ -1910,29 +2336,71 @@ SKDIRSymbol :: struct {
 
 SKDIRSymbolTable :: struct {
 	by_name: SKDTable,
+	next:    [4]^SKDUint32, // same-(kind, name) chain: 0 = end, else id + 1
 	buffers: [4]rawptr,
 	lengths: [4]SKDLength,
 }
 
+SKDIRPassEffect :: enum i32 {
+	CONVERGENT  = 1,
+	IMPURE      = 2,
+	READS       = 4,
+	DEMOTES     = 8,
+	WRITES      = 16,
+	KILLS       = 32,
+	HELPER      = 64,
+	GROUP_ID    = 128,
+	GROUP_COUNT = 256,
+}
+
+SKDIRSummaryFlag :: enum i32 {
+	CONST_OPS = 1,
+	RETURNS   = 2,
+}
+
+// Results of a function's body, valid until the function is edited or the IDs of the module are
+// renumbered.
+SKDIRSummary :: struct {
+	opcodes:  [5]SKDUint64,
+	names:    ^SKDUint32, // functions called, then globals named, backed by the module arena
+	calls:    SKDLength,  // functions called at the start of 'names'
+	count:    SKDLength,
+	capacity: SKDLength,
+	insts:    SKDLength,
+	units:    SKDLength,  // 1 + results + operands of each instruction
+	effects:  SKDUint16,  // SKDIRPassEffect of the body, calls left out
+	flags:    SKDUint8,   // SKDIRSummaryFlag
+	stale:    SKDBool,
+	epoch:    SKDUint32,
+}
+
+SKDIRSummaries :: struct {
+	table:  SKDTable,
+	keys:   ^^SKDIRFunction,
+	values: ^SKDIRSummary,
+}
+
 SKDIRFunction :: struct {
-	symbol:      SKDIRSymbol,
-	values:      SKDIRValueInfos,
-	args:        SKDIRValues, // values of the parameters
-	blocks:      SKDIRBlocks, // the body first, or none for a declaration
-	inputs:      SKDIRBindings,
-	outputs:     SKDIRBindings,
-	callees:     SKDIRCallees,
-	instance:    ^SKDType,
-	template_id: SKDUint32,
-	workgroup:   [3]SKDUint32,
-	opcode:      SKDUint16,   // instruction a body-less function is lowered to, or NOP for none
-	intrinsic:   SKDUint8,
-	stage:       SKDUint8,
-	scope:       SKDUint8,    // least uniform region a call to it is allowed in
-	stages:      SKDUint8,    // bit per entry stage it can be called from
-	modes:       SKDUint8,
-	inlining:    SKDUint8,
-	method:      SKDUint8,
+	symbol:          SKDIRSymbol,
+	values:          SKDIRValueInfos,
+	args:            SKDIRValues, // values of the parameters
+	blocks:          SKDIRBlocks, // the body first, or none for a declaration
+	inputs:          SKDIRBindings,
+	outputs:         SKDIRBindings,
+	callees:         SKDIRCallees,
+	instance:        ^SKDType,
+	template_id:     SKDUint32,
+	workgroup:       [3]SKDUint32,
+	workgroup_limit: SKDUint32,   // bytes of workgroup memory allowed for an entry point, or 0 for no limit
+	opcode:          SKDUint16,   // instruction a body-less function is lowered to, or NOP for none
+	intrinsic:       SKDUint8,
+	stage:           SKDUint8,
+	scope:           SKDUint8,    // least uniform region a call to it is allowed in
+	stages:          SKDUint8,    // bit per entry stage it can be called from
+	modes:           SKDUint8,
+	inlining:        SKDUint8,
+	method:          SKDUint8,
+	untrusted:       SKDUint8,
 }
 
 SKDIRGlobal :: struct {
@@ -1953,19 +2421,21 @@ SKDIRFile :: struct {
 }
 
 SKDIRModule :: struct {
-	arena:     SKDArena,     // backed by skd_ir_module_init's context's system allocator
-	name:      SKDString,    // empty for a program
-	imports:   SKDIRNames,   // modules imported from
-	aliases:   SKDIRAliases, // exported types, by exported name
+	arena:     SKDArena,       // backed by skd_ir_module_init's context's system allocator
+	name:      SKDString,      // empty for a program
+	imports:   SKDIRNames,     // modules imported from
+	aliases:   SKDIRAliases,   // exported types, by exported name
 	files:     SKDIRFiles,
 	functions: SKDIRFunctions,
 	templates: SKDIRFunctions,
 	globals:   SKDIRGlobals,
-	named:     SKDTypes,     // types instructions name, by number
-	naming:    SKDTable,     // named, by type
-	capacity:  SKDLength,    // the capacity of named
+	named:     SKDTypes,       // types instructions name, by number
+	naming:    SKDTable,       // named, by type
+	capacity:  SKDLength,      // the capacity of named
 	types:     SKDTypeTable,
 	symbols:   SKDIRSymbolTable,
+	summaries: SKDIRSummaries, // of each function asked for, backed by the arena
+	epoch:     SKDUint32,      // moved when the ids of functions and globals are renumbered
 }
 
 SKD_IR_NONE_SIZE :: (2+SKD_IR_LIMIT)                // header, result, and every operand
@@ -1992,7 +2462,6 @@ SKDIRBuilder :: struct {
 	aliases:       ^SKDIRAlias,
 	insertion:     SKDIRInsertion,
 	status:        SKDStatus,       // builds are no-ops once it is not OK
-	none_type:     SKDType,         // type for no value
 	none_block:    SKDIRBlock,
 	none_function: SKDIRFunction,
 	none_global:   SKDIRGlobal,
@@ -2001,63 +2470,119 @@ SKDIRBuilder :: struct {
 
 @(default_calling_convention="c")
 foreign lib {
-	skd_ir_pick                      :: proc(op: SKDUint32, kind: SKDScalarKind, operands: SKDUint32) -> SKDIROpcode ---
-	skd_ir_is_fixed                  :: proc(opcode: SKDUint32, index: SKDLength) -> SKDBool ---
-	skd_ir_is_typed                  :: proc(opcode: SKDUint32) -> SKDBool ---
-	skd_ir_is_masked                 :: proc(opcode: SKDUint32) -> SKDBool ---
-	skd_ir_is_atomic                 :: proc(opcode: SKDUint32) -> SKDBool ---
-	skd_ir_is_scan                   :: proc(opcode: SKDUint32) -> SKDBool ---
-	skd_ir_find_invalid_operand      :: proc(opcode: SKDUint32, operands: SKDIRValues) -> SKDLength ---
-	skd_ir_identity                  :: proc(opcode: SKDUint32, scalar: SKDScalarType) -> SKDUint64 ---
-	skd_ir_image_mask                :: proc(opcode: SKDUint32) -> SKDLength ---
-	skd_ir_image_operand             :: proc(inst: ^SKDIRInst, bit: SKDIRImageOperand) -> SKDLength ---
-	skd_ir_image_count               :: proc(inst: ^SKDIRInst) -> SKDLength ---
-	skd_ir_inst_size                 :: proc(inst: ^SKDIRInst) -> SKDLength ---
-	skd_ir_is_constant               :: proc(function: ^SKDIRFunction, inst: ^SKDIRInst, index: SKDLength) -> SKDBool ---
-	skd_ir_operand_def               :: proc(function: ^SKDIRFunction, inst: ^SKDIRInst, index: SKDLength) -> ^SKDIRInst ---
-	skd_ir_is_constant_construct     :: proc(function: ^SKDIRFunction, inst: ^SKDIRInst) -> SKDBool ---
-	skd_ir_is_constant_operand       :: proc(function: ^SKDIRFunction, inst: ^SKDIRInst, index: SKDLength) -> SKDBool ---
-	skd_ir_result_count              :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, inst: ^SKDIRInst) -> SKDUint32 ---
-	skd_ir_stage_name                :: proc(stage: SKDIRStage) -> SKDString ---
-	skd_ir_scope_name                :: proc(scope: SKDIRScope) -> SKDString ---
-	skd_ir_intrinsic_name            :: proc(intrinsic: SKDIRIntrinsic) -> SKDString ---
-	skd_ir_intrinsic_value           :: proc(intrinsic: SKDIRIntrinsic, type: ^SKDType) -> SKDUint64 ---
-	skd_ir_stage_find                :: proc(name: SKDString, stage: ^SKDIRStage) -> SKDBool ---
-	skd_ir_context_name              :: proc(_context: SKDIRContext) -> SKDString ---
-	skd_ir_context_type              :: proc(_context: SKDIRContext) -> SKDString ---
-	skd_ir_context_stages            :: proc(_context: SKDIRContext) -> SKDUint8 ---
-	skd_ir_context_typed             :: proc(_context: SKDIRContext, type: ^SKDType) -> SKDBool ---
-	skd_ir_builtin_name              :: proc(builtin: SKDIRBuiltin) -> SKDString ---
-	skd_ir_bind_name                 :: proc(kind: SKDIRBind) -> SKDString ---
-	skd_ir_builtin_type              :: proc(builtin: SKDIRBuiltin) -> SKDString ---
-	skd_ir_builtin_length            :: proc(builtin: SKDIRBuiltin) -> SKDUint32 ---
-	skd_ir_builtin_typed             :: proc(builtin: SKDIRBuiltin, type: ^SKDType) -> SKDBool ---
-	skd_ir_bind_is_buffer            :: proc(kind: SKDIRBind) -> SKDBool ---
-	skd_ir_bind_takes                :: proc(kind: SKDIRBind, type: ^SKDType) -> SKDBool ---
-	skd_ir_bind_set                  :: proc(kind: SKDIRBind) -> SKDIRSet ---
-	skd_ir_bind_space                :: proc(kind: SKDIRBind) -> SKDSpace ---
-	skd_ir_bind_layout               :: proc(kind: SKDIRBind) -> SKDLayoutRule ---
-	skd_ir_bind_counts               :: proc(module: ^SKDIRModule) -> SKDIRBindCounts ---
-	skd_ir_reach                     :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction, marks: ^SKDUint8, stack: ^SKDUint32) ---
-	skd_ir_handles                   :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction, kinds: ^SKDUint8) ---
-	skd_ir_handle_root               :: proc(fn: ^SKDIRFunction, pointer: SKDIRValue) -> SKDIRValue ---
-	skd_ir_image_source              :: proc(fn: ^SKDIRFunction, image: SKDIRValue) -> ^SKDIRInst ---
-	skd_ir_mark_sample               :: proc(fn: ^SKDIRFunction, inst: ^SKDIRInst, marks: ^SKDUint8) ---
-	skd_ir_bind_allowed              :: proc(kind: SKDIRBind, builtin: SKDIRBuiltin, stage: SKDIRStage, output: SKDBool) -> SKDBool ---
-	skd_ir_bind_occupy               :: proc(ctx: ^SKDContext, slots: ^SKDTable, kind: SKDIRBind, number: SKDUint32, type: ^SKDType, index: SKDUint32, other: ^SKDUint32) -> SKDBool ---
-	skd_ir_builtin_find              :: proc(name: SKDString, builtin: ^SKDIRBuiltin) -> SKDBool ---
-	skd_ir_bind_find                 :: proc(name: SKDString, kind: ^SKDIRBind, builtin: ^SKDIRBuiltin) -> SKDBool ---
-	skd_ir_encode                    :: proc(inst: ^SKDIRInst, opcode: SKDUint32, flags: SKDUint32, result: SKDIRValue, operands: ^SKDIROperand, count: SKDUint32) ---
-	skd_ir_inst_new                  :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, opcode: SKDUint32, flags: SKDUint32, result: SKDIRValue, operands: ^SKDIROperand, count: SKDUint32, inst: ^^SKDIRInst) -> SKDBool ---
-	skd_ir_rebuild                   :: proc(module: ^SKDIRModule, ctx: ^SKDContext, function: ^SKDIRFunction, slot: ^SKDIRSlot, opcode: SKDIROpcode, operands: ^SKDIROperand, count: SKDUint32) ---
-	skd_ir_rewrite                   :: proc(module: ^SKDIRModule, ctx: ^SKDContext, function: ^SKDIRFunction, slot: ^SKDIRSlot, replace: ^SKDIROperand, count: SKDLength) ---
-	skd_ir_store_operand             :: proc(inst: ^SKDIRInst, index: SKDLength, operand: SKDIROperand) ---
-	skd_ir_falls_through             :: proc(function: ^SKDIRFunction, inst: ^SKDIRInst) -> SKDBool ---
-	skd_ir_has_const_ops             :: proc(fn: ^SKDIRFunction) -> SKDBool ---
-	skd_ir_find_unset                :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction) -> ^SKDIRGlobal ---
-	skd_ir_find_nonuniform           :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction, values: ^SKDBitset) ---
+	skd_ir_opcode_blocks        :: proc(opcode: SKDIROpcode) -> SKDUint32 ---
+	skd_ir_pick                 :: proc(op: SKDUint32, kind: SKDScalarKind, operands: SKDUint32) -> SKDIROpcode ---
+	skd_ir_word                 :: proc(opcode: SKDUint32, operand: SKDLength) -> SKDIRWord ---
+	skd_ir_word_fits            :: proc(word: SKDIRWord, value: SKDUint32) -> SKDBool ---
+	skd_ir_word_problem         :: proc(word: SKDIRWord) -> SKDString ---
+	skd_ir_is_fixed             :: proc(opcode: SKDUint32, operand: SKDLength) -> SKDBool ---
+	skd_ir_check_typing         :: proc(types: ^SKDIRInstTypes) -> SKDBool ---
+	skd_ir_is_declarable        :: proc(opcode: SKDUint32) -> SKDBool ---
+	skd_ir_takes_matrices       :: proc(opcode: SKDUint32) -> SKDBool ---
+	skd_ir_names_type           :: proc(opcode: SKDUint32) -> SKDBool ---
+	skd_ir_is_masked            :: proc(opcode: SKDUint32) -> SKDBool ---
+	skd_ir_arg_operands         :: proc(callee: ^SKDType, opcode: SKDUint32, operands: ^SKDIRArgOperand) -> SKDLength ---
+	skd_ir_arg_operand_type     :: proc(callee: ^SKDType, operand: SKDIRArgOperand) -> ^SKDType ---
+	skd_ir_fits_opcode          :: proc(callee: ^SKDType, opcode: SKDUint32) -> SKDBool ---
+	skd_ir_is_atomic            :: proc(opcode: SKDUint32) -> SKDBool ---
+	skd_ir_is_scan              :: proc(opcode: SKDUint32) -> SKDBool ---
+	skd_ir_find_invalid_operand :: proc(opcode: SKDUint32, operands: SKDIRValues) -> SKDLength ---
+	skd_ir_identity             :: proc(opcode: SKDUint32, scalar: SKDScalarType) -> SKDUint64 ---
+	skd_ir_image_mask           :: proc(opcode: SKDUint32) -> SKDLength ---
+	skd_ir_image_layout         :: proc(opcode: SKDUint32, bits: SKDUint32, positions: ^SKDLength) -> SKDLength ---
+	skd_ir_image_operand        :: proc(inst: ^SKDIRInst, bit: SKDIRImageOperand) -> SKDLength ---
+	skd_ir_inst_size            :: proc(inst: ^SKDIRInst) -> SKDLength ---
+	skd_ir_is_constant          :: proc(function: ^SKDIRFunction, inst: ^SKDIRInst, index: SKDLength) -> SKDBool ---
+	skd_ir_operand_def          :: proc(function: ^SKDIRFunction, inst: ^SKDIRInst, index: SKDLength) -> ^SKDIRInst ---
+	skd_ir_result_count         :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, inst: ^SKDIRInst) -> SKDUint32 ---
+	skd_ir_stage_name           :: proc(stage: SKDIRStage) -> SKDString ---
+	skd_ir_scope_name           :: proc(scope: SKDIRScope) -> SKDString ---
+	skd_ir_intrinsic_name       :: proc(intrinsic: SKDIRIntrinsic) -> SKDString ---
+	skd_ir_intrinsic_value      :: proc(intrinsic: SKDIRIntrinsic, type: ^SKDType) -> SKDUint64 ---
+	skd_ir_stage_find           :: proc(name: SKDString, stage: ^SKDIRStage) -> SKDBool ---
+	skd_ir_context_row          :: proc(_context: SKDIRContext) -> ^SKDIRContextRow ---
+	skd_ir_builtin_row          :: proc(builtin: SKDIRBuiltin) -> ^SKDIRBuiltinRow ---
+	skd_ir_bind_row             :: proc(kind: SKDIRBind) -> ^SKDIRBindRow ---
+	skd_ir_format_row           :: proc(format: SKDIRFormat) -> ^SKDIRFormatRow ---
+	skd_ir_format_fits          :: proc(format: SKDIRFormat, type: ^SKDType) -> SKDBool ---
+	skd_ir_context_fits         :: proc(_context: SKDIRContext, type: ^SKDType) -> SKDBool ---
+	skd_ir_builtin_fits         :: proc(builtin: SKDIRBuiltin, type: ^SKDType) -> SKDBool ---
+	skd_ir_bind_is_buffer       :: proc(kind: SKDIRBind) -> SKDBool ---
+	skd_ir_bind_takes           :: proc(kind: SKDIRBind, type: ^SKDType) -> SKDBool ---
+	skd_ir_global_space         :: proc(global: ^SKDIRGlobal) -> SKDSpace ---
+	skd_ir_bind_counts          :: proc(module: ^SKDIRModule) -> SKDIRBindCounts ---
+	skd_ir_merge_immediates     :: proc(ctx: ^SKDContext, items: rawptr, count: SKDLength, stride: SKDLength, kept: ^SKDLength) -> SKDLength ---
+	skd_ir_immediates           :: proc(module: ^SKDIRModule, ctx: ^SKDContext, members: ^^SKDIRImmediate) -> SKDBool ---
+	skd_ir_immediate_member     :: proc(members: ^SKDIRImmediate, offset: SKDUint64) -> SKDLength ---
+	skd_ir_reach                :: proc(module: ^SKDIRModule, functions: ^SKDBitset, globals: ^SKDBitset, ctx: ^SKDContext) ---
+	skd_ir_handles              :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction, kinds: ^SKDUint8, ctx: ^SKDContext) ---
+	skd_ir_trace                :: proc(function: ^SKDIRFunction, value: SKDIRValue, through: ^SKDIROpcode, count: SKDLength) -> SKDIRValue ---
+
+	// Return a scratch bitset marking every value in 'fn' that contributes to an invariant vertex
+	// output, or an empty bitset when 'fn' has none. Release with skd_release_scratch_bitset.
+	skd_ir_invariant_values :: proc(fn: ^SKDIRFunction, ctx: ^SKDContext) -> SKDBitset ---
+	skd_ir_handle_root      :: proc(fn: ^SKDIRFunction, pointer: SKDIRValue) -> SKDIRValue ---
+	skd_ir_image_source     :: proc(fn: ^SKDIRFunction, image: SKDIRValue) -> ^SKDIRInst ---
+	skd_ir_mark_sample      :: proc(fn: ^SKDIRFunction, inst: ^SKDIRInst, marks: ^SKDUint8) ---
+	skd_ir_bind_allowed     :: proc(kind: SKDIRBind, builtin: SKDIRBuiltin, stage: SKDIRStage, output: SKDBool) -> SKDBool ---
+	skd_ir_bind_occupy      :: proc(ctx: ^SKDContext, slots: ^SKDTable, kind: SKDIRBind, number: SKDUint32, type: ^SKDType, index: SKDUint32, other: ^SKDUint32) -> SKDBool ---
+	skd_ir_builtin_find     :: proc(name: SKDString, builtin: ^SKDIRBuiltin) -> SKDBool ---
+	skd_ir_bind_find        :: proc(name: SKDString, kind: ^SKDIRBind, builtin: ^SKDIRBuiltin) -> SKDBool ---
+	skd_ir_encode           :: proc(inst: ^SKDIRInst, opcode: SKDUint32, flags: SKDUint32, result: SKDIRValue, operands: ^SKDIROperand, count: SKDUint32) ---
+	skd_ir_inst_new         :: proc(ctx: ^SKDContext, allocator: ^SKDAllocator, opcode: SKDUint32, flags: SKDUint32, result: SKDIRValue, operands: ^SKDIROperand, count: SKDUint32, inst: ^^SKDIRInst) -> SKDBool ---
+	skd_ir_rebuild          :: proc(module: ^SKDIRModule, ctx: ^SKDContext, function: ^SKDIRFunction, slot: ^SKDIRSlot, opcode: SKDIROpcode, operands: ^SKDIROperand, count: SKDUint32) ---
+	skd_ir_store_operand    :: proc(inst: ^SKDIRInst, index: SKDLength, operand: SKDIROperand) ---
+	skd_ir_falls_through    :: proc(function: ^SKDIRFunction, inst: ^SKDIRInst) -> SKDBool ---
+	skd_ir_summary          :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction, ctx: ^SKDContext) -> ^SKDIRSummary ---
+	skd_ir_edited           :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction) ---
+	skd_ir_renumbered       :: proc(module: ^SKDIRModule) ---
+	skd_ir_find_unset       :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction, ctx: ^SKDContext) -> ^SKDIRGlobal ---
+	skd_ir_find_nonuniform  :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction, values: ^SKDBitset, ctx: ^SKDContext) ---
+}
+
+SKDIRFlowTransfer :: proc "c" (flow: ^SKDIRFlow, number: SKDUint32)
+
+SKDIRUse :: struct {
+	number: SKDUint32,
+	next:   SKDUint32, // the next use of the same value plus one, or 0
+}
+
+SKDIRFlow :: struct {
+	fn:       ^SKDIRFunction,
+	ctx:      ^SKDContext,
+	scratch:  ^SKDArena,
+	heads:    ^SKDUint32,  // first use of each value plus one, or 0
+	uses:     ^SKDIRUse,   // backed by a scratch arena of the context
+	insts:    ^^SKDIRInst, // by number, backed by a scratch arena of the context
+	pending:  ^SKDUint32,  // instructions by number, backed by a scratch arena of the context
+	queued:   SKDBitset,
+	transfer: SKDIRFlowTransfer,
+	udata:    rawptr,
+}
+
+@(default_calling_convention="c")
+foreign lib {
+	skd_ir_flow_init     :: proc(flow: ^SKDIRFlow, fn: ^SKDIRFunction, transfer: SKDIRFlowTransfer, udata: rawptr, ctx: ^SKDContext) ---
+	skd_ir_flow_fini     :: proc(flow: ^SKDIRFlow) ---
+	skd_ir_flow_push     :: proc(flow: ^SKDIRFlow, number: SKDUint32) ---
+	skd_ir_flow_push_all :: proc(flow: ^SKDIRFlow) ---
+	skd_ir_flow_changed  :: proc(flow: ^SKDIRFlow, value: SKDIRValue) ---
+	skd_ir_flow_run      :: proc(flow: ^SKDIRFlow) ---
+}
+
+// Values of a function marked as depending on others. A mark on a value is copied to the results of
+// every instruction with it as an operand, and to the variable it is stored to.
+SKDIRSpread :: struct {
+	module: ^SKDIRModule,
+	values: ^SKDBitset,
+	flow:   SKDIRFlow,
+}
+
+@(default_calling_convention="c")
+foreign lib {
+	skd_ir_spread_init               :: proc(spread: ^SKDIRSpread, module: ^SKDIRModule, fn: ^SKDIRFunction, values: ^SKDBitset, ctx: ^SKDContext) ---
+	skd_ir_spread_mark               :: proc(spread: ^SKDIRSpread, value: SKDIRValue) ---
 	skd_ir_find_symbol               :: proc(module: ^SKDIRModule, ctx: ^SKDContext, name: SKDString, kind: SKDIRSymbolKind, cursor: ^SKDLength, id: ^SKDUint32) -> SKDBool ---
-	skd_ir_loaded_constant           :: proc(module: ^SKDIRModule, fn: ^SKDIRFunction, inst: ^SKDIRInst) -> ^SKDIRGlobal ---
 	skd_ir_visit                     :: proc(function: ^SKDIRFunction, block: ^SKDIRBlock, visit: SKDIRVisit, udata: rawptr) -> SKDBool ---
 	skd_ir_fast_imply                :: proc(fast: SKDUint32) -> SKDUint32 ---
 	skd_ir_block_fast                :: proc(block: ^SKDIRBlock) -> SKDUint32 ---
@@ -2070,14 +2595,18 @@ foreign lib {
 	skd_ir_module_clone              :: proc(clone: ^SKDIRModule, module: ^SKDIRModule, ctx: ^SKDContext) -> SKDStatus ---
 	skd_ir_module_extract            :: proc(piece: ^SKDIRModule, module: ^SKDIRModule, functions: SKDWords, n_bodies: SKDLength, ctx: ^SKDContext) -> SKDStatus ---
 	skd_ir_strip                     :: proc(module: ^SKDIRModule) ---
-	skd_ir_operand_type              :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, inst: ^SKDIRInst, index: SKDLength) -> ^SKDType ---
+	skd_ir_operand_type              :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, inst: ^SKDIRInst, operand: SKDLength) -> ^SKDType ---
+	skd_ir_callee_type               :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, inst: ^SKDIRInst) -> ^SKDType ---
+	skd_ir_is_passed                 :: proc(callee: ^SKDType, param: SKDLength) -> SKDBool ---
+	skd_ir_call_operands             :: proc(opcode: SKDUint32, callee: ^SKDType) -> SKDLength ---
+	skd_ir_operand_want              :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, inst: ^SKDIRInst, operand: SKDLength) -> ^SKDType ---
 	skd_ir_operand_literal           :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, inst: ^SKDIRInst, index: SKDLength) -> SKDIRLiteral ---
 	skd_ir_narrow                    :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, inst: ^SKDIRInst, operands: ^SKDIROperand) -> SKDBool ---
 	skd_ir_literal_of                :: proc(type: ^SKDType, imm: SKDUint64) -> SKDIROperand ---
 	skd_ir_literal_imm               :: proc(type: ^SKDType, operand: SKDIROperand) -> SKDUint64 ---
-	skd_ir_fold_compare              :: proc(opcode: SKDUint32, pair: ^SKDIROperand, folded: ^SKDIROperand) -> SKDBool ---
+	skd_ir_is_canonical              :: proc(type: ^SKDType, imm: SKDUint64) -> SKDBool ---
 	skd_ir_name_type                 :: proc(module: ^SKDIRModule, ctx: ^SKDContext, type: ^SKDType, index: ^SKDUint32) -> SKDBool ---
-	skd_ir_add_constants             :: proc(module: ^SKDIRModule, ctx: ^SKDContext, constants: ^SKDIRGlobal, count: SKDLength) -> SKDBool ---
+	skd_ir_add_globals               :: proc(module: ^SKDIRModule, ctx: ^SKDContext, added: ^SKDIRGlobal, count: SKDLength) -> SKDBool ---
 	skd_ir_builder_init              :: proc(builder: ^SKDIRBuilder, module: ^SKDIRModule, ctx: ^SKDContext) ---
 	skd_ir_builder_finish            :: proc(builder: ^SKDIRBuilder) -> SKDStatus ---
 	skd_ir_builder_fini              :: proc(builder: ^SKDIRBuilder) ---
@@ -2106,25 +2635,27 @@ foreign lib {
 	skd_ir_build_unary               :: proc(builder: ^SKDIRBuilder, opcode: SKDIROpcode, type: ^SKDType, a: SKDIROperand) -> SKDIROperand ---
 	skd_ir_build_binary              :: proc(builder: ^SKDIRBuilder, opcode: SKDIROpcode, type: ^SKDType, a: SKDIROperand, b: SKDIROperand) -> SKDIROperand ---
 	skd_ir_build_ternary             :: proc(builder: ^SKDIRBuilder, opcode: SKDIROpcode, type: ^SKDType, a: SKDIROperand, b: SKDIROperand, _c: SKDIROperand) -> SKDIROperand ---
-	skd_ir_build_cast                :: proc(builder: ^SKDIRBuilder, opcode: SKDIROpcode, type: ^SKDType, value: SKDIROperand, from: ^SKDType) -> SKDIROperand ---
+	skd_ir_build_typed               :: proc(builder: ^SKDIRBuilder, opcode: SKDIROpcode, type: ^SKDType, named: ^SKDType, operands: ^SKDIROperand, count: SKDUint32) -> SKDIROperand ---
 	skd_ir_build_literal             :: proc(builder: ^SKDIRBuilder, type: ^SKDType, imm: SKDUint64) -> SKDIROperand ---
+	skd_ir_build_stored_address      :: proc(builder: ^SKDIRBuilder, type: ^SKDType, values: ^SKDUint64, at: ^SKDLength) -> SKDIROperand ---
 	skd_ir_build_folded              :: proc(builder: ^SKDIRBuilder, type: ^SKDType, values: ^SKDUint64, at: ^SKDLength) -> SKDIROperand ---
 	skd_ir_build_f16                 :: proc(builder: ^SKDIRBuilder, number: SKDFloat32) -> SKDIROperand ---
+	skd_ir_build_u32                 :: proc(builder: ^SKDIRBuilder, number: SKDUint32) -> SKDIROperand ---
+	skd_ir_build_u16                 :: proc(builder: ^SKDIRBuilder, number: SKDUint16) -> SKDIROperand ---
 	skd_ir_build_u64                 :: proc(builder: ^SKDIRBuilder, number: SKDUint64) -> SKDIROperand ---
 	skd_ir_build_f32                 :: proc(builder: ^SKDIRBuilder, number: SKDFloat32) -> SKDIROperand ---
-	skd_ir_build_u8                  :: proc(builder: ^SKDIRBuilder, number: SKDUint8) -> SKDIROperand ---
-	skd_ir_build_i64                 :: proc(builder: ^SKDIRBuilder, number: SKDSint64) -> SKDIROperand ---
-	skd_ir_build_u16                 :: proc(builder: ^SKDIRBuilder, number: SKDUint16) -> SKDIROperand ---
-	skd_ir_build_i16                 :: proc(builder: ^SKDIRBuilder, number: SKDSint16) -> SKDIROperand ---
-	skd_ir_build_b16                 :: proc(builder: ^SKDIRBuilder, number: SKDBool) -> SKDIROperand ---
-	skd_ir_build_b8                  :: proc(builder: ^SKDIRBuilder, number: SKDBool) -> SKDIROperand ---
 	skd_ir_build_i8                  :: proc(builder: ^SKDIRBuilder, number: SKDSint8) -> SKDIROperand ---
-	skd_ir_build_i32                 :: proc(builder: ^SKDIRBuilder, number: SKDSint32) -> SKDIROperand ---
-	skd_ir_build_u32                 :: proc(builder: ^SKDIRBuilder, number: SKDUint32) -> SKDIROperand ---
+	skd_ir_build_b8                  :: proc(builder: ^SKDIRBuilder, number: SKDBool) -> SKDIROperand ---
 	skd_ir_build_b32                 :: proc(builder: ^SKDIRBuilder, number: SKDBool) -> SKDIROperand ---
+	skd_ir_build_b16                 :: proc(builder: ^SKDIRBuilder, number: SKDBool) -> SKDIROperand ---
+	skd_ir_build_i16                 :: proc(builder: ^SKDIRBuilder, number: SKDSint16) -> SKDIROperand ---
+	skd_ir_build_i32                 :: proc(builder: ^SKDIRBuilder, number: SKDSint32) -> SKDIROperand ---
+	skd_ir_build_i64                 :: proc(builder: ^SKDIRBuilder, number: SKDSint64) -> SKDIROperand ---
+	skd_ir_build_u8                  :: proc(builder: ^SKDIRBuilder, number: SKDUint8) -> SKDIROperand ---
 	skd_ir_build_number              :: proc(builder: ^SKDIRBuilder, type: ^SKDType, number: SKDSint64) -> SKDIROperand ---
 	skd_ir_build_convert             :: proc(builder: ^SKDIRBuilder, value: SKDIROperand, from: ^SKDType, to: ^SKDType) -> SKDIROperand ---
 	skd_ir_build_template_call       :: proc(builder: ^SKDIRBuilder, template_id: SKDUint32, callee: ^SKDType, operands: ^SKDIROperand, count: SKDUint32, types: ^^SKDType, results: SKDUint32) -> ^SKDIRInst ---
+	skd_ir_build_nested              :: proc(builder: ^SKDIRBuilder, opcode: SKDIROpcode, condition: SKDIROperand, scope: SKDIRScope) -> SKDUint32 ---
 	skd_ir_build_if                  :: proc(builder: ^SKDIRBuilder, condition: SKDIROperand, scope: SKDIRScope) -> SKDUint32 ---
 	skd_ir_build_if_const            :: proc(builder: ^SKDIRBuilder, condition: SKDIROperand) -> SKDUint32 ---
 	skd_ir_build_loop_const          :: proc(builder: ^SKDIRBuilder) -> SKDUint32 ---
@@ -2145,11 +2676,6 @@ SKDIRFeatures :: struct {
 	length: SKDLength,
 }
 
-@(default_calling_convention="c")
-foreign lib {
-	skd_ir_instantiate :: proc(module: ^SKDIRModule, features: SKDIRFeatures, options: ^SKDEvalOptions, ctx: ^SKDContext, locate: SKDIRLocate, udata: rawptr) -> SKDBool ---
-}
-
 SKDIREditor :: struct {
 	module:     ^SKDIRModule,
 	ctx:        ^SKDContext,     // The context for this editor
@@ -2159,7 +2685,7 @@ SKDIREditor :: struct {
 	infos:      ^SKDIRValueInfo, // backed by a scratch arena of the context
 	edits:      ^SKDIREdit,      // backed by a scratch arena of the context
 	status:     SKDStatus,       // edits are no-ops once it is not OK
-	none_type:  SKDType,
+	rewritten:  SKDBool,
 	none_info:  SKDIRValueInfo,
 	none_block: SKDIRBlock,
 	none:       [257]SKDUint32,  // instruction returned by edits after a failure
@@ -2189,7 +2715,6 @@ SKDIRCopy :: struct {
 	types:  ^SKDTypeCloner,
 	prefix: SKDString,
 	remap:  SKDIRRemap,
-	udata:  rawptr,
 }
 
 @(default_calling_convention="c")
@@ -2220,56 +2745,32 @@ SKDVMFault :: enum i32 {
 	STEPS       = 11,
 	ILLEGAL     = 12,
 	STACK       = 13,
+	ENDLESS     = 14,
 }
 
-SKD_VM_SLOTS_FIXED    :: 1
-SKD_VM_SLOTS_CHECKED  :: 1
-SKD_VM_SLOTS_WIDTHS   :: 5
-SKD_VM_SLOTS_SCALARS  :: 4
-SKD_VM_SLOTS_SPLATS   :: 12
-SKD_VM_SLOTS_LANES    :: (SKD_VM_TYPES*4)
-SKD_VM_SLOTS_SCALE    :: SKD_VM_SLOTS_LANES
-SKD_VM_SLOTS_REDUCE   :: SKD_VM_SLOTS_LANES
-SKD_VM_SLOTS_ALIAS    :: SKD_VM_SLOTS_LANES
-SKD_VM_SLOTS_CONVERTS :: (SKD_VM_TYPES*SKD_VM_TYPES*8)
+SKD_VM_FAMILY_SLOTS_INT   :: 16
+SKD_VM_FAMILY_SLOTS_BOOL  :: 12
+SKD_VM_FAMILY_SLOTS_FLOAT :: 8
 
 SKDVMOpcode :: enum i32 {
 	ILLEGAL            = 0,
-	ILLEGAL_LAST       = 0,
 	TRAP               = 1,
-	TRAP_LAST          = 1,
 	HALT               = 2,
-	HALT_LAST          = 2,
 	JUMP               = 3,
-	JUMP_LAST          = 3,
 	JUMP_BACK          = 4,
-	JUMP_BACK_LAST     = 4,
 	JUMP_IFNOT         = 5,
-	JUMP_IFNOT_LAST    = 5,
 	JUMP_IF            = 6,
-	JUMP_IF_LAST       = 6,
 	CALL               = 7,
-	CALL_LAST          = 7,
 	ENTER              = 8,
-	ENTER_LAST         = 8,
 	RET                = 9,
-	RET_LAST           = 9,
 	LEA                = 10,
-	LEA_LAST           = 10,
 	LEA_INDEX          = 11,
-	LEA_INDEX_LAST     = 11,
 	ALLOCA             = 12,
-	ALLOCA_LAST        = 12,
 	UNDEF              = 13,
-	UNDEF_LAST         = 13,
 	STORE_UNDEF        = 14,
-	STORE_UNDEF_LAST   = 14,
 	DEFINED            = 15,
-	DEFINED_LAST       = 15,
 	PRODUCT_F16        = 16,
-	PRODUCT_F16_LAST   = 16,
 	PRODUCT_F32        = 17,
-	PRODUCT_F32_LAST   = 17,
 	MOVE               = 18,
 	MOVE_LAST          = 22,
 	EXTRACT            = 23,
@@ -2295,306 +2796,273 @@ SKDVMOpcode :: enum i32 {
 	SPLAT              = 70,
 	SPLAT_LAST         = 81,
 	IADD               = 82,
-	IADD_LAST          = 105,
-	FADD               = 106,
-	FADD_LAST          = 129,
-	ISUB               = 130,
-	ISUB_LAST          = 153,
-	FSUB               = 154,
-	FSUB_LAST          = 177,
-	IMUL               = 178,
-	IMUL_LAST          = 201,
-	FMUL               = 202,
-	FMUL_LAST          = 225,
-	IDIV               = 226,
-	IDIV_LAST          = 249,
-	UDIV               = 250,
-	UDIV_LAST          = 273,
-	FDIV               = 274,
-	FDIV_LAST          = 297,
-	IREM               = 298,
-	IREM_LAST          = 321,
-	UREM               = 322,
-	UREM_LAST          = 345,
-	FREM               = 346,
-	FREM_LAST          = 369,
-	INEG               = 370,
-	INEG_LAST          = 393,
-	FNEG               = 394,
-	FNEG_LAST          = 417,
-	IMIN               = 418,
-	IMIN_LAST          = 441,
-	UMIN               = 442,
-	UMIN_LAST          = 465,
-	FMIN               = 466,
-	FMIN_LAST          = 489,
-	IMAX               = 490,
-	IMAX_LAST          = 513,
-	UMAX               = 514,
-	UMAX_LAST          = 537,
-	FMAX               = 538,
-	FMAX_LAST          = 561,
-	FABS               = 562,
-	FABS_LAST          = 585,
-	FSIGN              = 586,
-	FSIGN_LAST         = 609,
-	FFLOOR             = 610,
-	FFLOOR_LAST        = 633,
-	FTRUNC             = 634,
-	FTRUNC_LAST        = 657,
-	IABS               = 658,
-	IABS_LAST          = 681,
-	FCANONICALIZE      = 682,
-	FCANONICALIZE_LAST = 705,
-	FROUND             = 706,
-	FROUND_LAST        = 729,
-	FCEIL              = 730,
-	FCEIL_LAST         = 753,
-	FFRACT             = 754,
-	FFRACT_LAST        = 777,
-	ISIGN              = 778,
-	ISIGN_LAST         = 801,
-	FSQRT              = 802,
-	FSQRT_LAST         = 825,
-	FCLAMP             = 826,
-	FCLAMP_LAST        = 849,
-	UCLAMP             = 850,
-	UCLAMP_LAST        = 873,
-	ICLAMP             = 874,
-	ICLAMP_LAST        = 897,
-	FLDEXP             = 898,
-	FLDEXP_LAST        = 921,
-	ILSB               = 922,
-	ILSB_LAST          = 945,
-	IMSB               = 946,
-	IMSB_LAST          = 969,
-	UMSB               = 970,
-	UMSB_LAST          = 993,
-	BCOUNT             = 994,
-	BCOUNT_LAST        = 1017,
-	BREV               = 1018,
-	BREV_LAST          = 1041,
-	ICLZ               = 1042,
-	ICLZ_LAST          = 1065,
-	ICTZ               = 1066,
-	ICTZ_LAST          = 1089,
-	IROTATE            = 1090,
-	IROTATE_LAST       = 1113,
-	IADDSAT            = 1114,
-	IADDSAT_LAST       = 1137,
-	UADDSAT            = 1138,
-	UADDSAT_LAST       = 1161,
-	ISUBSAT            = 1162,
-	ISUBSAT_LAST       = 1185,
-	USUBSAT            = 1186,
-	USUBSAT_LAST       = 1209,
-	IABSDIFF           = 1210,
-	IABSDIFF_LAST      = 1233,
-	UABSDIFF           = 1234,
-	UABSDIFF_LAST      = 1257,
-	IHADD              = 1258,
-	IHADD_LAST         = 1281,
-	UHADD              = 1282,
-	UHADD_LAST         = 1305,
-	IRHADD             = 1306,
-	IRHADD_LAST        = 1329,
-	URHADD             = 1330,
-	URHADD_LAST        = 1353,
-	IMULHI             = 1354,
-	IMULHI_LAST        = 1377,
-	UMULHI             = 1378,
-	UMULHI_LAST        = 1401,
-	IMADHI             = 1402,
-	IMADHI_LAST        = 1425,
-	UMADHI             = 1426,
-	UMADHI_LAST        = 1449,
-	IMAD               = 1450,
-	IMAD_LAST          = 1473,
-	IADDC              = 1474,
-	IADDC_LAST         = 1497,
-	ISUBB              = 1498,
-	ISUBB_LAST         = 1521,
-	FMA                = 1522,
-	FMA_LAST           = 1545,
-	FSTEP              = 1546,
-	FSTEP_LAST         = 1569,
-	FRSQRT             = 1570,
-	FRSQRT_LAST        = 1593,
-	FSIN               = 1594,
-	FSIN_LAST          = 1617,
-	FCOS               = 1618,
-	FCOS_LAST          = 1641,
-	FTAN               = 1642,
-	FTAN_LAST          = 1665,
-	FASIN              = 1666,
-	FASIN_LAST         = 1689,
-	FACOS              = 1690,
-	FACOS_LAST         = 1713,
-	FATAN              = 1714,
-	FATAN_LAST         = 1737,
-	FSINH              = 1738,
-	FSINH_LAST         = 1761,
-	FCOSH              = 1762,
-	FCOSH_LAST         = 1785,
-	FTANH              = 1786,
-	FTANH_LAST         = 1809,
-	FASINH             = 1810,
-	FASINH_LAST        = 1833,
-	FACOSH             = 1834,
-	FACOSH_LAST        = 1857,
-	FATANH             = 1858,
-	FATANH_LAST        = 1881,
-	FATAN2             = 1882,
-	FATAN2_LAST        = 1905,
-	FSINPI             = 1906,
-	FSINPI_LAST        = 1929,
-	FCOSPI             = 1930,
-	FCOSPI_LAST        = 1953,
-	FTANPI             = 1954,
-	FTANPI_LAST        = 1977,
-	FPOW               = 1978,
-	FPOW_LAST          = 2001,
-	FEXP               = 2002,
-	FEXP_LAST          = 2025,
-	FLOG               = 2026,
-	FLOG_LAST          = 2049,
-	FEXP2              = 2050,
-	FEXP2_LAST         = 2073,
-	FLOG2              = 2074,
-	FLOG2_LAST         = 2097,
-	FEXP10             = 2098,
-	FEXP10_LAST        = 2121,
-	FLOG10             = 2122,
-	FLOG10_LAST        = 2145,
-	IDOT               = 2146,
-	IDOT_LAST          = 2169,
-	FDOT               = 2170,
-	FDOT_LAST          = 2193,
-	DPDX               = 2194,
-	DPDX_LAST          = 2217,
-	DPDY               = 2218,
-	DPDY_LAST          = 2241,
-	DPDXFINE           = 2242,
-	DPDXFINE_LAST      = 2265,
-	DPDYFINE           = 2266,
-	DPDYFINE_LAST      = 2289,
-	DPDXCOARSE         = 2290,
-	DPDXCOARSE_LAST    = 2313,
-	DPDYCOARSE         = 2314,
-	DPDYCOARSE_LAST    = 2337,
-	FWIDTHFINE         = 2338,
-	FWIDTHFINE_LAST    = 2361,
-	FWIDTHCOARSE       = 2362,
-	FWIDTHCOARSE_LAST  = 2385,
-	FWIDTH             = 2386,
-	FWIDTH_LAST        = 2409,
-	ATOMICIADD         = 2410,
-	ATOMICIADD_LAST    = 2433,
-	ATOMICISUB         = 2434,
-	ATOMICISUB_LAST    = 2457,
-	ATOMICIMIN         = 2458,
-	ATOMICIMIN_LAST    = 2481,
-	ATOMICUMIN         = 2482,
-	ATOMICUMIN_LAST    = 2505,
-	ATOMICIMAX         = 2506,
-	ATOMICIMAX_LAST    = 2529,
-	ATOMICUMAX         = 2530,
-	ATOMICUMAX_LAST    = 2553,
-	ATOMICBAND         = 2554,
-	ATOMICBAND_LAST    = 2577,
-	ATOMICBOR          = 2578,
-	ATOMICBOR_LAST     = 2601,
-	ATOMICBXOR         = 2602,
-	ATOMICBXOR_LAST    = 2625,
-	ATOMICFADD         = 2626,
-	ATOMICFADD_LAST    = 2649,
-	ATOMICFMIN         = 2650,
-	ATOMICFMIN_LAST    = 2673,
-	ATOMICFMAX         = 2674,
-	ATOMICFMAX_LAST    = 2697,
-	ISNAN              = 2698,
-	ISNAN_LAST         = 2721,
-	ISINF              = 2722,
-	ISINF_LAST         = 2745,
-	ISFINITE           = 2746,
-	ISFINITE_LAST      = 2769,
-	ISNORMAL           = 2770,
-	ISNORMAL_LAST      = 2793,
-	BAND               = 2794,
-	BAND_LAST          = 2817,
-	BOR                = 2818,
-	BOR_LAST           = 2841,
-	BXOR               = 2842,
-	BXOR_LAST          = 2865,
-	BNOT               = 2866,
-	BNOT_LAST          = 2889,
-	ISHL               = 2890,
-	ISHL_LAST          = 2913,
-	ISHR               = 2914,
-	ISHR_LAST          = 2937,
-	USHR               = 2938,
-	USHR_LAST          = 2961,
-	BFI                = 2962,
-	BFI_LAST           = 2985,
-	IBFE               = 2986,
-	IBFE_LAST          = 3009,
-	UBFE               = 3010,
-	UBFE_LAST          = 3033,
-	IEQ                = 3034,
-	IEQ_LAST           = 3057,
-	FEQ                = 3058,
-	FEQ_LAST           = 3081,
-	BEQ                = 3082,
-	BEQ_LAST           = 3105,
-	INE                = 3106,
-	INE_LAST           = 3129,
-	FNE                = 3130,
-	FNE_LAST           = 3153,
-	BNE                = 3154,
-	BNE_LAST           = 3177,
-	ILT                = 3178,
-	ILT_LAST           = 3201,
-	ULT                = 3202,
-	ULT_LAST           = 3225,
-	FLT                = 3226,
-	FLT_LAST           = 3249,
-	ILEQ               = 3250,
-	ILEQ_LAST          = 3273,
-	ULEQ               = 3274,
-	ULEQ_LAST          = 3297,
-	FLEQ               = 3298,
-	FLEQ_LAST          = 3321,
-	IGT                = 3322,
-	IGT_LAST           = 3345,
-	UGT                = 3346,
-	UGT_LAST           = 3369,
-	FGT                = 3370,
-	FGT_LAST           = 3393,
-	IGEQ               = 3394,
-	IGEQ_LAST          = 3417,
-	UGEQ               = 3418,
-	UGEQ_LAST          = 3441,
-	FGEQ               = 3442,
-	FGEQ_LAST          = 3465,
-	LAND               = 3466,
-	LAND_LAST          = 3489,
-	LOR                = 3490,
-	LOR_LAST           = 3513,
-	LNOT               = 3514,
-	LNOT_LAST          = 3537,
-	ANY                = 3538,
-	ANY_LAST           = 3561,
-	ALL                = 3562,
-	ALL_LAST           = 3585,
-	CONVERT            = 3586,
-	CONVERT_LAST       = 3873,
-	COUNT              = 3874,
+	IADD_LAST          = 97,
+	FADD               = 98,
+	FADD_LAST          = 105,
+	ISUB               = 106,
+	ISUB_LAST          = 121,
+	FSUB               = 122,
+	FSUB_LAST          = 129,
+	IMUL               = 130,
+	IMUL_LAST          = 145,
+	FMUL               = 146,
+	FMUL_LAST          = 153,
+	IDIV               = 154,
+	IDIV_LAST          = 169,
+	UDIV               = 170,
+	UDIV_LAST          = 185,
+	FDIV               = 186,
+	FDIV_LAST          = 193,
+	IREM               = 194,
+	IREM_LAST          = 209,
+	UREM               = 210,
+	UREM_LAST          = 225,
+	FREM               = 226,
+	FREM_LAST          = 233,
+	INEG               = 234,
+	INEG_LAST          = 249,
+	FNEG               = 250,
+	FNEG_LAST          = 257,
+	IMIN               = 258,
+	IMIN_LAST          = 273,
+	UMIN               = 274,
+	UMIN_LAST          = 289,
+	FMIN               = 290,
+	FMIN_LAST          = 297,
+	IMAX               = 298,
+	IMAX_LAST          = 313,
+	UMAX               = 314,
+	UMAX_LAST          = 329,
+	FMAX               = 330,
+	FMAX_LAST          = 337,
+	FABS               = 338,
+	FABS_LAST          = 345,
+	FSIGN              = 346,
+	FSIGN_LAST         = 353,
+	FFLOOR             = 354,
+	FFLOOR_LAST        = 361,
+	FTRUNC             = 362,
+	FTRUNC_LAST        = 369,
+	IABS               = 370,
+	IABS_LAST          = 385,
+	FCANONICALIZE      = 386,
+	FCANONICALIZE_LAST = 393,
+	FROUND             = 394,
+	FROUND_LAST        = 401,
+	FCEIL              = 402,
+	FCEIL_LAST         = 409,
+	FFRACT             = 410,
+	FFRACT_LAST        = 417,
+	ISIGN              = 418,
+	ISIGN_LAST         = 433,
+	FSQRT              = 434,
+	FSQRT_LAST         = 441,
+	FCLAMP             = 442,
+	FCLAMP_LAST        = 449,
+	UCLAMP             = 450,
+	UCLAMP_LAST        = 465,
+	ICLAMP             = 466,
+	ICLAMP_LAST        = 481,
+	FLDEXP             = 482,
+	FLDEXP_LAST        = 489,
+	ILSB               = 490,
+	ILSB_LAST          = 505,
+	IMSB               = 506,
+	IMSB_LAST          = 521,
+	UMSB               = 522,
+	UMSB_LAST          = 537,
+	BCOUNT             = 538,
+	BCOUNT_LAST        = 553,
+	BREV               = 554,
+	BREV_LAST          = 569,
+	ICLZ               = 570,
+	ICLZ_LAST          = 585,
+	ICTZ               = 586,
+	ICTZ_LAST          = 601,
+	IROTATE            = 602,
+	IROTATE_LAST       = 617,
+	IADDSAT            = 618,
+	IADDSAT_LAST       = 633,
+	UADDSAT            = 634,
+	UADDSAT_LAST       = 649,
+	ISUBSAT            = 650,
+	ISUBSAT_LAST       = 665,
+	USUBSAT            = 666,
+	USUBSAT_LAST       = 681,
+	IABSDIFF           = 682,
+	IABSDIFF_LAST      = 697,
+	UABSDIFF           = 698,
+	UABSDIFF_LAST      = 713,
+	IHADD              = 714,
+	IHADD_LAST         = 729,
+	UHADD              = 730,
+	UHADD_LAST         = 745,
+	IRHADD             = 746,
+	IRHADD_LAST        = 761,
+	URHADD             = 762,
+	URHADD_LAST        = 777,
+	IMULHI             = 778,
+	IMULHI_LAST        = 793,
+	UMULHI             = 794,
+	UMULHI_LAST        = 809,
+	IMADHI             = 810,
+	IMADHI_LAST        = 825,
+	UMADHI             = 826,
+	UMADHI_LAST        = 841,
+	IMAD               = 842,
+	IMAD_LAST          = 857,
+	IADDC              = 858,
+	IADDC_LAST         = 873,
+	ISUBB              = 874,
+	ISUBB_LAST         = 889,
+	FMA                = 890,
+	FMA_LAST           = 897,
+	FSTEP              = 898,
+	FSTEP_LAST         = 905,
+	FRSQRT             = 906,
+	FRSQRT_LAST        = 913,
+	FSIN               = 914,
+	FSIN_LAST          = 921,
+	FCOS               = 922,
+	FCOS_LAST          = 929,
+	FTAN               = 930,
+	FTAN_LAST          = 937,
+	FASIN              = 938,
+	FASIN_LAST         = 945,
+	FACOS              = 946,
+	FACOS_LAST         = 953,
+	FATAN              = 954,
+	FATAN_LAST         = 961,
+	FSINH              = 962,
+	FSINH_LAST         = 969,
+	FCOSH              = 970,
+	FCOSH_LAST         = 977,
+	FTANH              = 978,
+	FTANH_LAST         = 985,
+	FASINH             = 986,
+	FASINH_LAST        = 993,
+	FACOSH             = 994,
+	FACOSH_LAST        = 1001,
+	FATANH             = 1002,
+	FATANH_LAST        = 1009,
+	FATAN2             = 1010,
+	FATAN2_LAST        = 1017,
+	FSINPI             = 1018,
+	FSINPI_LAST        = 1025,
+	FCOSPI             = 1026,
+	FCOSPI_LAST        = 1033,
+	FTANPI             = 1034,
+	FTANPI_LAST        = 1041,
+	FPOW               = 1042,
+	FPOW_LAST          = 1049,
+	FEXP               = 1050,
+	FEXP_LAST          = 1057,
+	FLOG               = 1058,
+	FLOG_LAST          = 1065,
+	FEXP2              = 1066,
+	FEXP2_LAST         = 1073,
+	FLOG2              = 1074,
+	FLOG2_LAST         = 1081,
+	FEXP10             = 1082,
+	FEXP10_LAST        = 1089,
+	FLOG10             = 1090,
+	FLOG10_LAST        = 1097,
+	IDOT               = 1098,
+	IDOT_LAST          = 1113,
+	FDOT               = 1114,
+	FDOT_LAST          = 1121,
+	DPDX               = 1122,
+	DPDX_LAST          = 1129,
+	ISNAN              = 1130,
+	ISNAN_LAST         = 1137,
+	ISINF              = 1138,
+	ISINF_LAST         = 1145,
+	ISFINITE           = 1146,
+	ISFINITE_LAST      = 1153,
+	ISNORMAL           = 1154,
+	ISNORMAL_LAST      = 1161,
+	BAND               = 1162,
+	BAND_LAST          = 1177,
+	BOR                = 1178,
+	BOR_LAST           = 1193,
+	BXOR               = 1194,
+	BXOR_LAST          = 1209,
+	BNOT               = 1210,
+	BNOT_LAST          = 1225,
+	ISHL               = 1226,
+	ISHL_LAST          = 1241,
+	ISHR               = 1242,
+	ISHR_LAST          = 1257,
+	USHR               = 1258,
+	USHR_LAST          = 1273,
+	BFI                = 1274,
+	BFI_LAST           = 1289,
+	IBFE               = 1290,
+	IBFE_LAST          = 1305,
+	UBFE               = 1306,
+	UBFE_LAST          = 1321,
+	IEQ                = 1322,
+	IEQ_LAST           = 1337,
+	FEQ                = 1338,
+	FEQ_LAST           = 1345,
+	BEQ                = 1346,
+	BEQ_LAST           = 1357,
+	INE                = 1358,
+	INE_LAST           = 1373,
+	FNE                = 1374,
+	FNE_LAST           = 1381,
+	BNE                = 1382,
+	BNE_LAST           = 1393,
+	ILT                = 1394,
+	ILT_LAST           = 1409,
+	ULT                = 1410,
+	ULT_LAST           = 1425,
+	FLT                = 1426,
+	FLT_LAST           = 1433,
+	ILEQ               = 1434,
+	ILEQ_LAST          = 1449,
+	ULEQ               = 1450,
+	ULEQ_LAST          = 1465,
+	FLEQ               = 1466,
+	FLEQ_LAST          = 1473,
+	IGT                = 1474,
+	IGT_LAST           = 1489,
+	UGT                = 1490,
+	UGT_LAST           = 1505,
+	FGT                = 1506,
+	FGT_LAST           = 1513,
+	IGEQ               = 1514,
+	IGEQ_LAST          = 1529,
+	UGEQ               = 1530,
+	UGEQ_LAST          = 1545,
+	FGEQ               = 1546,
+	FGEQ_LAST          = 1553,
+	LAND               = 1554,
+	LAND_LAST          = 1565,
+	LOR                = 1566,
+	LOR_LAST           = 1577,
+	LNOT               = 1578,
+	LNOT_LAST          = 1589,
+	ANY                = 1590,
+	ANY_LAST           = 1601,
+	ALL                = 1602,
+	ALL_LAST           = 1613,
+	CONVERT            = 1614,
+	CONVERT_LAST       = 1821,
+	COUNT              = 1822,
+}
+
+SKDVMSnapshot :: struct {
+	ip:    SKDUint64,
+	sp:    SKDUint64,
+	power: SKDUint64,
+	left:  SKDUint64,
+	stack: [4096]SKDUint8,
 }
 
 SKDVM :: struct {
 	memory:      SKDBytes,
 	initialized: SKDBitset,
-	table:       rawptr,
 	sp:          ^SKDUint8,
 	fp:          ^SKDUint8,
 	lr:          SKDUint64,
@@ -2603,8 +3071,11 @@ SKDVM :: struct {
 	stack_limit: SKDUint64,
 	faults:      SKDUint32,
 	frames:      SKDUint32,
+	unchecked:   SKDUint32,
 	trace:       [32]SKDUint32,
 	status:      SKDStatus,
+	escaped:     SKDBool,
+	snapshot:    SKDVMSnapshot,
 }
 
 SKDVMHeader :: struct {
@@ -2624,10 +3095,13 @@ foreign lib {
 	skd_vm_run        :: proc(vm: ^SKDVM, entry: SKDUint64) -> SKDStatus ---
 	skd_vm_fault_text :: proc(faults: SKDVMFaults) -> SKDString ---
 	skd_vm_kernel     :: proc(opcode: SKDIROpcode) -> SKDUint32 ---
-	skd_vm_place      :: proc(type: ^SKDType, at: ^SKDUint64) -> SKDUint32 ---
-	skd_vm_results    :: proc(signature: ^SKDType) -> SKDTypes ---
-	skd_vm_convention :: proc(signature: ^SKDType, params: ^SKDUint32, results: ^SKDUint32) -> SKDUint64 ---
 	skd_vm_load_value :: proc(vm: ^SKDVM, type: ^SKDType, at: ^SKDUint8, values: ^SKDUint64, i: ^SKDLength) -> SKDBool ---
+}
+
+SKDVMOptions :: struct {
+	memory:  SKDLength,   // size of the VM address space in bytes, holding code, globals, and stack
+	checked: SKDBool,     // track initialized bytes and fault on reads from uninitialized memory
+	locate:  SKDIRLocate, // maps IR source locations to diagnostics when reporting VM faults
 }
 
 SKDVMLoader :: struct {
@@ -2635,7 +3109,6 @@ SKDVMLoader :: struct {
 	arena:          SKDArena,
 	vm:             SKDVM,
 	locate:         SKDIRLocate,
-	udata:          rawptr,
 	memory:         SKDLength,
 	checked:        SKDBool,
 	image_end:      SKDUint64,
@@ -2645,16 +3118,19 @@ SKDVMLoader :: struct {
 
 @(default_calling_convention="c")
 foreign lib {
-	skd_vm_loader_init :: proc(loader: ^SKDVMLoader, memory: SKDLength, checked: SKDBool, locate: SKDIRLocate, udata: rawptr, ctx: ^SKDContext) ---
-	skd_vm_loader_fini :: proc(loader: ^SKDVMLoader) ---
-	skd_vm_loader_load :: proc(loader: ^SKDVMLoader, image: SKDString, entries: ^SKDWords, from: SKDLocation) -> SKDStatus ---
-	skd_vm_loader_call :: proc(loader: ^SKDVMLoader, entry: SKDUint32, type: ^SKDType, args: ^SKDConst, result: ^SKDConst, steps: SKDUint64, from: SKDLocation) -> SKDStatus ---
+	skd_vm_default_options :: proc() -> SKDVMOptions ---
+	skd_vm_loader_init     :: proc(options: ^SKDVMOptions, loader: ^SKDVMLoader, ctx: ^SKDContext) ---
+	skd_vm_loader_fini     :: proc(loader: ^SKDVMLoader) ---
+
+	// Generate a module as VM code and load it. The entry of each function is stored in 'entries' and
+	// is valid while the loader is.
+	skd_vm_loader_compile :: proc(loader: ^SKDVMLoader, module: ^SKDIRModule, externs: SKDWords, entries: ^SKDWords, from: SKDLocation) -> SKDStatus ---
+	skd_vm_loader_call    :: proc(loader: ^SKDVMLoader, entry: SKDUint32, type: ^SKDType, args: ^SKDConst, result: ^SKDConst, steps: SKDUint64, from: SKDLocation) -> SKDStatus ---
 }
 
 SKDEvalOptions :: struct {
-	steps:   SKDUint64,
-	memory:  SKDUint64,
-	checked: SKDBool,
+	steps: SKDUint64, // maximum VM steps for compile-time evaluation
+	vm:    SKDVMOptions,
 }
 
 SKDEval :: struct {
@@ -2666,24 +3142,28 @@ SKDEval :: struct {
 	undefined_function: SKDUint32,
 }
 
-@(default_calling_convention="c")
-foreign lib {
-	skd_eval_default_options :: proc() -> SKDEvalOptions ---
-	skd_eval_init            :: proc(evaluator: ^SKDEval, options: ^SKDEvalOptions, locate: SKDIRLocate, udata: rawptr, ctx: ^SKDContext) ---
-	skd_eval_fini            :: proc(evaluator: ^SKDEval) ---
-	skd_eval_acquire         :: proc(evaluator: ^SKDEval) ---
-	skd_eval_release         :: proc(evaluator: ^SKDEval) ---
-	skd_eval_call            :: proc(evaluator: ^SKDEval, module: ^SKDIRModule, function: SKDUint32, args: ^SKDConst, result: ^SKDConst, from: SKDLocation) -> SKDStatus ---
+SKDIRInstantiateOptions :: struct {
+	features: SKDIRFeatures,
+	eval:     SKDEvalOptions,
 }
 
-SKDIRPassEffect :: enum i32 {
-	CONVERGENT = 1,
-	IMPURE     = 2,
-	READS      = 4,
-	DEMOTES    = 8,
-	WRITES     = 16,
-	KILLS      = 32,
-	HELPER     = 64,
+@(default_calling_convention="c")
+foreign lib {
+	skd_eval_default_options           :: proc() -> SKDEvalOptions ---
+	skd_ir_instantiate_default_options :: proc() -> SKDIRInstantiateOptions ---
+	skd_ir_instantiate                 :: proc(options: ^SKDIRInstantiateOptions, module: ^SKDIRModule, ctx: ^SKDContext) -> SKDStatus ---
+	skd_eval_init                      :: proc(options: ^SKDEvalOptions, evaluator: ^SKDEval, ctx: ^SKDContext) ---
+	skd_eval_fini                      :: proc(evaluator: ^SKDEval) ---
+	skd_eval_acquire                   :: proc(evaluator: ^SKDEval) ---
+	skd_eval_release                   :: proc(evaluator: ^SKDEval) ---
+	skd_eval_call                      :: proc(evaluator: ^SKDEval, module: ^SKDIRModule, function: SKDUint32, args: ^SKDConst, result: ^SKDConst, from: SKDLocation) -> SKDStatus ---
+}
+
+// Arguments are defined at slot 0 of the body.
+SKDIRSite :: struct {
+	block: ^SKDIRBlock,
+	index: SKDLength,
+	uses:  SKDUint32,
 }
 
 SKDIRPassWalk  :: proc "c" (pass: ^SKDIRPass)
@@ -2698,6 +3178,7 @@ SKDIRPass :: struct {
 	module:      ^SKDIRModule,
 	ctx:         ^SKDContext,   // The context for this pass
 	function:    ^SKDIRFunction,
+	function_id: SKDLength,
 	scratch:     ^SKDArena,     // the function being walked, in a scratch arena of the context
 	replace:     ^SKDIROperand, // one per value of the function, a scratch vec of the context
 	values:      SKDLength,     // value count of the function when the walk began
@@ -2707,9 +3188,11 @@ SKDIRPass :: struct {
 	editor:      SKDIREditor,
 	loop:        ^SKDIRInst,    // innermost loop around the walk
 	exits:       SKDIRInsts,    // PHIs after that loop
-	arena:       ^SKDArena,
-	effects:     ^SKDUint8,
+	stack:       SKDStack,      // of the pass, released when it ends
+	effects:     ^SKDUint16,
 	order:       ^SKDUint32,
+	wants:       ^SKDUint64,    // opcodes the walk rewrites, or null for all of them
+	sites:       ^SKDIRSite,
 }
 
 @(default_calling_convention="c")
@@ -2730,9 +3213,11 @@ foreign lib {
 	skd_ir_pass_cut            :: proc(pass: ^SKDIRPass, block: ^SKDIRBlock, at: SKDLength) ---
 	skd_ir_pass_store          :: proc(pass: ^SKDIRPass, block: ^SKDIRBlock, out: ^SKDIRSlot, changed: SKDBool) ---
 	skd_ir_pass_prune_incoming :: proc(pass: ^SKDIRPass, branch: ^SKDIRInst, phis: ^SKDIRSlot, count: SKDLength) ---
-	skd_ir_pass_effects        :: proc(pass: ^SKDIRPass) ---
-	skd_ir_pass_effect_of      :: proc(effects: ^SKDUint8, inst: ^SKDIRInst) -> SKDUint8 ---
+	skd_ir_pass_effects        :: proc(pass: ^SKDIRPass) -> SKDUint16 ---
+	skd_ir_pass_sites          :: proc(pass: ^SKDIRPass) -> ^SKDIRSite ---
+	skd_ir_pass_effect_of      :: proc(effects: ^SKDUint16, inst: ^SKDIRInst) -> SKDUint16 ---
 	skd_ir_pass_generic        :: proc(pass: ^SKDIRPass, inst: ^SKDIRInst) -> SKDBool ---
+	skd_ir_pass_add_params     :: proc(pass: ^SKDIRPass, types: ^^SKDType, count: SKDLength) -> SKDIRValue ---
 }
 
 SKDOptFlags :: SKDUint32
@@ -2787,10 +3272,15 @@ SKDOptStats :: struct {
 	bits:    SKDLength, // operations bypassed and operands zeroed for bits nothing reads
 }
 
+SKDOptOptions :: struct {
+	flags: SKDOptFlags,
+}
+
 @(default_calling_convention="c")
 foreign lib {
-	skd_opt_name :: proc(pass: SKDUint32) -> SKDString ---
-	skd_opt      :: proc(module: ^SKDIRModule, flags: SKDOptFlags, stats: ^SKDOptStats, ctx: ^SKDContext) -> SKDStatus ---
+	skd_opt_default_options :: proc() -> SKDOptOptions ---
+	skd_opt_name            :: proc(pass: SKDUint32) -> SKDString ---
+	skd_opt                 :: proc(options: ^SKDOptOptions, module: ^SKDIRModule, stats: ^SKDOptStats, ctx: ^SKDContext) -> SKDStatus ---
 }
 
 SKDGenExtension :: enum i32 {
@@ -2818,51 +3308,44 @@ SKDGenExtension :: enum i32 {
 	INPUT_OUTPUT16      = 21,
 	STORAGE8            = 22,
 	UNIFORM8            = 23,
-	STORAGE_CLASS       = 24,
-	DESCRIPTOR_HEAP     = 25,
-	UNTYPED_POINTERS    = 26,
-	NON_UNIFORM         = 27,
-	DESCRIPTOR_ARRAY    = 28,
-	SAMPLED_INDEXING    = 29,
-	STORAGE_INDEXING    = 30,
-	BALLOT              = 31,
-	DERIVATIVE          = 32,
-	QUERY               = 33,
-	SUBGROUP_VOTE       = 34,
-	SUBGROUP_BALLOT     = 35,
-	SUBGROUP_SHUFFLE    = 36,
-	SUBGROUP_RELATIVE   = 37,
-	SUBGROUP_ARITHMETIC = 38,
-	SUBGROUP_CLUSTERED  = 39,
-	SUBGROUP_QUAD       = 40,
-	SUBGROUP_ROTATE     = 41,
-	ATOMIC_INT64        = 42,
-	ATOMIC_FLOAT_ADD    = 43,
-	ATOMIC_FLOAT_MINMAX = 44,
-	IMAGE_ATOMIC        = 45,
-	SUBGROUP_INT8       = 46,
-	SUBGROUP_INT16      = 47,
-	SUBGROUP_INT64      = 48,
-	SUBGROUP_FLOAT16    = 49,
-	GEOMETRY            = 50,
-	VIEWPORTS           = 51,
-	VIEWPORT_LAYER      = 52,
-	CLIP_DISTANCE       = 53,
-	CULL_DISTANCE       = 54,
-	SAMPLE_RATE         = 55,
-	SAMPLE_MASK         = 56,
-	CONSERVATIVE_DEPTH  = 57,
-	COUNT               = 58,
-}
-
-SKDGenKind :: enum i32 {
-	ANY    = 0,
-	BOOL   = 1,
-	INT    = 2,
-	SINT   = 3,
-	UINT   = 4,
-	FLOAT  = 5,
-	NUMBER = 6,
+	PUSH_CONSTANT16     = 24,
+	PUSH_CONSTANT8      = 25,
+	STORAGE_CLASS       = 26,
+	DESCRIPTOR_HEAP     = 27,
+	UNTYPED_POINTERS    = 28,
+	NON_UNIFORM         = 29,
+	DESCRIPTOR_ARRAY    = 30,
+	SAMPLED_INDEXING    = 31,
+	STORAGE_INDEXING    = 32,
+	BALLOT              = 33,
+	DERIVATIVE          = 34,
+	QUERY               = 35,
+	SUBGROUP_VOTE       = 36,
+	SUBGROUP_BALLOT     = 37,
+	SUBGROUP_SHUFFLE    = 38,
+	SUBGROUP_RELATIVE   = 39,
+	SUBGROUP_ARITHMETIC = 40,
+	SUBGROUP_CLUSTERED  = 41,
+	SUBGROUP_QUAD       = 42,
+	SUBGROUP_ROTATE     = 43,
+	ATOMIC_INT64        = 44,
+	ATOMIC_FLOAT_ADD    = 45,
+	ATOMIC_FLOAT_MINMAX = 46,
+	IMAGE_ATOMIC        = 47,
+	SUBGROUP_INT8       = 48,
+	SUBGROUP_INT16      = 49,
+	SUBGROUP_INT64      = 50,
+	SUBGROUP_FLOAT16    = 51,
+	GEOMETRY            = 52,
+	VIEWPORTS           = 53,
+	VIEWPORT_LAYER      = 54,
+	CLIP_DISTANCE       = 55,
+	CULL_DISTANCE       = 56,
+	SAMPLE_RATE         = 57,
+	SAMPLE_MASK         = 58,
+	SAMPLE_INTERPOLATE  = 59,
+	CONSERVATIVE_DEPTH  = 60,
+	COUNT               = 61,
 }
 
 SKDLowerBit :: enum i32 {
@@ -2951,20 +3434,21 @@ SKDLowerBit :: enum i32 {
 	BIT_SIMDWIDE     = 82,
 	BIT_SIMDEQUAL    = 83,
 	BIT_SIMDMASKS    = 84,
-	BIT_SPILL        = 85,
-	BIT_COLUMNS      = 86,
-	BIT_PRODUCTS     = 87,
-	BIT_HEAPS        = 88,
-	BIT_LAYERS       = 89,
-	BIT_CUBES        = 90,
-	BIT_DEMOTE       = 91,
-	BIT_KILL         = 92,
-	BIT_RANGES       = 93,
-	BIT_BASEVERTEX   = 94,
-	BIT_BASEINSTANCE = 95,
-	BIT_POINTCOORD   = 96,
-	BIT_ZEROSIZE     = 97,
-	COUNT            = 98,
+	BIT_SIMDGROUPS   = 85,
+	BIT_SPILL        = 86,
+	BIT_COLUMNS      = 87,
+	BIT_PRODUCTS     = 88,
+	BIT_HEAPS        = 89,
+	BIT_LAYERS       = 90,
+	BIT_CUBES        = 91,
+	BIT_DEMOTE       = 92,
+	BIT_KILL         = 93,
+	BIT_RANGES       = 94,
+	BIT_BASEVERTEX   = 95,
+	BIT_BASEINSTANCE = 96,
+	BIT_POINTCOORD   = 97,
+	BIT_ZEROSIZE     = 98,
+	COUNT            = 99,
 }
 
 SKDLowerFlags :: struct {
@@ -2984,6 +3468,7 @@ SKDGenEnvironment :: struct {
 }
 
 SKDGenOptions :: struct {
+	target:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    SKDString,
 	entry:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     SKDString,
 	environment:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               SKDString,
 	version:                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   SKDUint32,
@@ -3027,16 +3512,23 @@ foreign lib {
 	skd_generator_find_entry :: proc(generator: ^SKDGenerator, target: SKDString, status: SKDStatus) ---
 	skd_gen_default_options  :: proc() -> SKDGenOptions ---
 	skd_gen_math             :: proc(options: ^SKDGenOptions, fast: SKDUint32) -> SKDUint32 ---
-	skd_gen_execute          :: proc(generator: ^SKDGenerator, size: SKDLength, base: SKDGenerator, execute: proc "c" (udata: rawptr)) -> SKDStatus ---
+	skd_gen_execute          :: proc(generator: ^SKDGenerator, size: SKDLength, base: SKDGenerator, execute: SKDExecute) -> SKDStatus ---
 	skd_gen_check            :: proc(generator: ^SKDGenerator, fn: ^SKDIRFunction) ---
 	skd_gen_check_scope      :: proc(generator: ^SKDGenerator, scope: SKDUint32, status: SKDStatus) ---
+	skd_gen_is_constant      :: proc(inst: ^SKDIRInst, constants: ^SKDBool) -> SKDBool ---
 	skd_gen_buffer_layout    :: proc(contents: ^SKDType) -> SKDLayoutRule ---
 	skd_gen_layout_name      :: proc(rule: SKDLayoutRule) -> SKDString ---
-	skd_gen_check_gl_buffer  :: proc(generator: ^SKDGenerator, global: ^SKDIRGlobal) -> SKDLayoutRule ---
+	skd_gen_check_gl_buffer  :: proc(generator: ^SKDGenerator, bind: SKDIRBind, type: ^SKDType) -> SKDLayoutRule ---
 	skd_gen_check_gl_texels  :: proc(generator: ^SKDGenerator, samples: ^SKDUint8, status: SKDStatus) ---
+	skd_gen_check_format     :: proc(generator: ^SKDGenerator, format: SKDIRFormat, api: SKDUint8, api_name: SKDString, atomic: SKDBool, status: SKDStatus) ---
 	skd_gen_walk             :: proc(generator: ^SKDGenerator, samples: ^SKDUint8, enter: SKDGenEnter, visit: SKDGenVisit, udata: rawptr) ---
-	skd_gen                  :: proc(target: SKDString, module: ^SKDIRModule, options: ^SKDGenOptions, stream: ^SKDStream, ctx: ^SKDContext) -> SKDStatus ---
-	skd_gen_lower            :: proc(target: SKDString, module: ^SKDIRModule, options: ^SKDGenOptions, ctx: ^SKDContext) -> SKDStatus ---
+	skd_gen                  :: proc(options: ^SKDGenOptions, module: ^SKDIRModule, stream: ^SKDStream, ctx: ^SKDContext) -> SKDStatus ---
+	skd_gen_lower            :: proc(options: ^SKDGenOptions, module: ^SKDIRModule, ctx: ^SKDContext) -> SKDStatus ---
+
+	// Internal VM code generator called by skd_vm_loader. VM bytecode is only trusted when built in
+	// process, so the VM is not exposed in SKD_GEN_TARGETS; keeping it separate also lets tools that
+	// only evaluate const fns (skd-link, bto-lsp) omit the GPU backends via --gc-sections.
+	skd_gen_for_vm :: proc(options: ^SKDGenOptions, module: ^SKDIRModule, stream: ^SKDStream, ctx: ^SKDContext) -> SKDStatus ---
 }
 
 SKDLLVMBCGen :: struct {}
@@ -3052,13 +3544,16 @@ SKDLLVMBCVersion :: enum i32 {
 }
 
 SKDLLVMBCAttribute :: enum i32 {
-	NOUNWIND    = 1,
-	READNONE    = 2,
-	READONLY    = 4,
-	WILLRETURN  = 8,
-	ARGMEMONLY  = 16,
-	CONVERGENT  = 32,
-	NODUPLICATE = 64,
+	NONE         = 0,
+	NOUNWIND     = 1,
+	READNONE     = 2,
+	READONLY     = 4,
+	WILLRETURN   = 8,
+	ARGMEMONLY   = 16,
+	CONVERGENT   = 32,
+	NODUPLICATE  = 64,
+	NOINLINE     = 128,
+	ALWAYSINLINE = 256,
 }
 
 SKDLLVMBCAtomic :: enum i32 {
@@ -3122,7 +3617,6 @@ SKDLLVMBCTarget :: struct {
 	version:        SKDLLVMBCVersion,
 	index_bits:     SKDUint32,
 	address_spaces: ^SKDUint8,
-	fast:           ^SKDUint8,
 	flags:          SKDUint64,
 	prepare:        SKDLLVMBCPrepare,       // prepares per-function state before translation
 	lower_argument: SKDLLVMBCLowerArgument, // reads a builtin or a parameter binding of the entry
@@ -3138,10 +3632,9 @@ foreign lib {
 	skd_llvmbc_generate           :: proc(base: SKDGenerator, target: ^SKDLLVMBCTarget, run: SKDLLVMBCRun, udata: rawptr) ---
 	skd_llvmbc_translate          :: proc(gen: ^SKDLLVMBCGen, result: SKDUint32) ---
 	skd_llvmbc_lower              :: proc(gen: ^SKDLLVMBCGen, type: ^SKDType) -> SKDUint32 ---
-	skd_llvmbc_lower_struct       :: proc(gen: ^SKDLLVMBCGen, type: ^SKDType, packed: SKDBool) -> SKDUint32 ---
 	skd_llvmbc_void               :: proc(gen: ^SKDLLVMBCGen) -> SKDUint32 ---
-	skd_llvmbc_alignment          :: proc(type: ^SKDType) -> SKDUint32 ---
 	skd_llvmbc_function           :: proc(gen: ^SKDLLVMBCGen) -> ^SKDIRFunction ---
+	skd_llvmbc_declares           :: proc(gen: ^SKDLLVMBCGen, global: SKDUint32) -> SKDBool ---
 	skd_llvmbc_address            :: proc(gen: ^SKDLLVMBCGen, inst: ^SKDIRInst, index: SKDLength) -> ^SKDLLVMBCAddress ---
 	skd_llvmbc_index_add          :: proc(gen: ^SKDLLVMBCGen, _dynamic: SKDUint64, constant: SKDUint64) -> SKDUint64 ---
 	skd_llvmbc_buffer_pointer     :: proc(gen: ^SKDLLVMBCGen, address: ^SKDLLVMBCAddress, offset: SKDUint64, type: SKDUint32) -> SKDUint64 ---
@@ -3237,11 +3730,70 @@ foreign lib {
 	skd_ir_evaluates         :: proc(opcode: SKDUint32) -> SKDBool ---
 	skd_ir_eval_canonicalize :: proc(eval: ^SKDIREval, type: ^SKDType, lane: SKDUint64) -> SKDUint64 ---
 	skd_ir_eval_opcode       :: proc(eval: ^SKDIREval, opcode: SKDIROpcode, type: ^SKDType, operands: ^SKDConst, count: SKDLength, out: ^SKDUint64, reason: ^SKDString) -> SKDIREvalResult ---
-	skd_ir_eval              :: proc(eval: ^SKDIREval, inst: ^SKDIRInst, operands: ^SKDConst, out: ^SKDUint64, reason: ^SKDString) -> SKDIREvalResult ---
+	skd_ir_eval              :: proc(eval: ^SKDIREval, inst: ^SKDIRInst, operands: ^SKDConst, out: ^SKDUint64, view: ^SKDConst, reason: ^SKDString) -> SKDIREvalResult ---
 	skd_ir_eval_operand      :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, constants: ^SKDConst, inst: ^SKDIRInst, index: SKDLength, storage: ^SKDUint64) -> SKDConst ---
-	skd_ir_eval_value        :: proc(ctx: ^SKDContext, eval: ^SKDIREval, constants: ^SKDConst, inst: ^SKDIRInst, allocator: ^SKDAllocator) -> SKDBool ---
+	skd_ir_eval_value        :: proc(ctx: ^SKDContext, eval: ^SKDIREval, constants: ^SKDConst, inst: ^SKDIRInst, allocator: ^SKDAllocator, reason: ^SKDString) -> SKDIREvalResult ---
+	skd_ir_eval_literal      :: proc(eval: ^SKDIREval, type: ^SKDType, lane: SKDUint64) -> SKDIROperand ---
+	skd_ir_eval_fold         :: proc(module: ^SKDIRModule, function: ^SKDIRFunction, inst: ^SKDIRInst, folded: ^SKDIROperand) -> SKDBool ---
 	skd_ir_image_write       :: proc(module: ^SKDIRModule, stream: ^SKDStream, ctx: ^SKDContext) -> SKDStatus ---
 	skd_ir_image_read        :: proc(module: ^SKDIRModule, bytes: SKDString, ctx: ^SKDContext) -> SKDStatus ---
+}
+
+SKDIRVerifier :: struct {
+	ctx:      ^SKDContext,
+	module:   ^SKDIRModule,
+	function: ^SKDIRFunction,
+	owner:    SKDString, // function or global being verified, for reports
+
+	types: struct {
+		table:  SKDTable,  // done when checked, backed by a scratch arena of the context
+		keys:   ^^SKDType, // done when checked, backed by a scratch arena of the context
+		values: ^SKDBool,  // done when checked, backed by a scratch arena of the context
+	}, // done when checked, backed by a scratch arena of the context
+
+	nominals: struct {
+		table: SKDTable,   // backed by a scratch arena of the context
+		keys:  ^SKDString, // backed by a scratch arena of the context
+	}, // backed by a scratch arena of the context
+
+	imports: struct {
+		table: SKDTable,   // module names imported, backed by a scratch arena of the context
+		keys:  ^SKDString, // module names imported, backed by a scratch arena of the context
+	}, // module names imported, backed by a scratch arena of the context
+
+	allocator:    ^SKDAllocator,
+	defined:      SKDBitset,   // for the function being checked, backed by a scratch arena of the context
+	ever_defined: SKDBitset,   // every value defined so far, backed by the same arena as defined
+	owned:        SKDBitset,   // blocks some if or loop names, backed by the same arena as defined
+	reached:      SKDBitset,   // blocks walked, backed by the same arena as defined
+	constant:     SKDBitset,
+	constructs:   SKDBitset,
+	scope:        ^SKDIRValue, // backed by a scratch arena of the context
+	calls:        ^SKDUint32,
+	starts:       ^SKDLength,
+	bindings:     ^SKDArg,     // backed by a scratch arena of the context
+
+	scoped: struct {
+		table: SKDTable,  // backed by a scratch arena of the context
+		keys:  ^^SKDType, // backed by a scratch arena of the context
+	}, // backed by a scratch arena of the context
+
+	slots:         SKDTable,
+	operands:      ^SKDIROperandType, // operands of the instruction being checked, backed by a scratch arena of the context
+	results:       ^^SKDType,         // backed by a scratch arena of the context
+	generic:       SKDBool,
+	has_const_ops: SKDBool,
+	reads_unset:   SKDBool,
+}
+
+@(default_calling_convention="c")
+foreign lib {
+	skd_ir_verify        :: proc(module: ^SKDIRModule, ctx: ^SKDContext) -> SKDStatus ---
+	skd_ir_verifier_init :: proc(verifier: ^SKDIRVerifier, module: ^SKDIRModule, ctx: ^SKDContext) ---
+	skd_ir_verifier_fini :: proc(verifier: ^SKDIRVerifier) ---
+
+	// Verify 'function', defined after the rest of the module was verified.
+	skd_ir_verify_function :: proc(verifier: ^SKDIRVerifier, function: ^SKDIRFunction) -> SKDStatus ---
 }
 
 SKDIRCloneKey :: struct {
@@ -3260,7 +3812,6 @@ SKDIRInstancer :: struct {
 	builder:   ^SKDIRBuilder,
 	evaluator: ^SKDEval,
 	locate:    SKDIRLocate,
-	udata:     rawptr,
 	allocator: ^SKDAllocator,
 
 	clones: struct {
@@ -3300,7 +3851,10 @@ SKDIRInstancer :: struct {
 	dropped_args:           ^SKDIRValue,
 	value_uses:             ^SKDUint32,
 	scratch:                ^SKDArena,
+	stack:                  ^SKDStack,     // of the execute the instancer runs in
+	unknown:                SKDBitset,     // by template value, set when it depends on a constant with no value yet, backed by SKDIRInstancer::scratch
 	eval:                   SKDIREval,
+	verifier:               SKDIRVerifier, // of instances of templates read from an image
 	bindings:               ^SKDArg,
 	latch_value:            SKDUint64,
 	loop_unrolls:           SKDLength,
@@ -3312,11 +3866,10 @@ SKDIRInstancer :: struct {
 
 @(default_calling_convention="c")
 foreign lib {
-	skd_ir_instancer_init        :: proc(instancer: ^SKDIRInstancer, builder: ^SKDIRBuilder, allocator: ^SKDAllocator, evaluator: ^SKDEval, locate: SKDIRLocate, udata: rawptr) ---
+	skd_ir_instancer_init        :: proc(instancer: ^SKDIRInstancer, builder: ^SKDIRBuilder, allocator: ^SKDAllocator, evaluator: ^SKDEval) ---
 	skd_ir_instancer_fini        :: proc(instancer: ^SKDIRInstancer) ---
-	skd_ir_instancer_instantiate :: proc(instancer: ^SKDIRInstancer) -> SKDBool ---
-	skd_ir_instancer_request     :: proc(instancer: ^SKDIRInstancer, template_id: SKDUint32, type: ^SKDType, at: SKDLocation, id: ^SKDUint32) -> SKDBool ---
-	skd_ir_verify                :: proc(module: ^SKDIRModule, ctx: ^SKDContext) -> SKDStatus ---
+	skd_ir_instancer_instantiate :: proc(instancer: ^SKDIRInstancer, stack: ^SKDStack) -> SKDBool ---
+	skd_ir_instancer_request     :: proc(instancer: ^SKDIRInstancer, stack: ^SKDStack, template_id: SKDUint32, type: ^SKDType, at: SKDLocation, id: ^SKDUint32) -> SKDBool ---
 }
 
 SKDLinkSource :: struct {
@@ -3337,6 +3890,7 @@ SKDLinker :: struct {
 	different:         ^SKDType,
 	sources:           ^SKDLinkSource,
 	sources_by_module: SKDTable,
+	globals:           SKDTable,
 
 	given: struct {
 		table: SKDTable,
@@ -3355,19 +3909,28 @@ SKDLinker :: struct {
 		keys:  ^SKDIRFile,
 	},
 
-	file_capacity: SKDLength, // of the files of the output
-	instancer:     SKDIRInstancer,
+	storage:   ^SKDIRFile,
+	instancer: SKDIRInstancer,
+}
+
+SKDLinkOptions :: struct {
+	modules: SKDIRModules,
+	eval:    SKDEvalOptions,
 }
 
 @(default_calling_convention="c")
 foreign lib {
-	skd_linker_init        :: proc(linker: ^SKDLinker, builder: ^SKDIRBuilder, allocator: ^SKDAllocator, evaluator: ^SKDEval, locate: SKDIRLocate, udata: rawptr) ---
-	skd_linker_fini        :: proc(linker: ^SKDLinker) ---
-	skd_linker_add         :: proc(linker: ^SKDLinker, module: ^SKDIRModule) -> SKDStatus ---
-	skd_linker_instantiate :: proc(linker: ^SKDLinker) -> SKDStatus ---
-	skd_linker_instance    :: proc(linker: ^SKDLinker, module: ^SKDIRModule, generic: SKDUint32, type: ^SKDType, at: SKDLocation, id: ^SKDUint32) -> SKDStatus ---
-	skd_linker_function    :: proc(linker: ^SKDLinker, module: ^SKDIRModule, function: SKDUint32, id: ^SKDUint32) -> SKDBool ---
-	skd_link               :: proc(output: ^SKDIRModule, modules: ^^SKDIRModule, count: SKDLength, options: ^SKDEvalOptions, ctx: ^SKDContext) -> SKDStatus ---
+	skd_link_default_options :: proc() -> SKDLinkOptions ---
+	skd_linker_init          :: proc(linker: ^SKDLinker, builder: ^SKDIRBuilder, allocator: ^SKDAllocator, evaluator: ^SKDEval) ---
+	skd_linker_fini          :: proc(linker: ^SKDLinker) ---
+	skd_linker_add           :: proc(linker: ^SKDLinker, module: ^SKDIRModule) -> SKDStatus ---
+	skd_linker_instantiate   :: proc(linker: ^SKDLinker) -> SKDStatus ---
+	skd_linker_instance      :: proc(linker: ^SKDLinker, module: ^SKDIRModule, generic: SKDUint32, type: ^SKDType, at: SKDLocation, id: ^SKDUint32) -> SKDStatus ---
+	skd_linker_function      :: proc(linker: ^SKDLinker, module: ^SKDIRModule, function: SKDUint32, id: ^SKDUint32) -> SKDBool ---
+
+	// Link 'options->modules' into an uninitialized 'output'. 'output' is initialized whether or not
+	// linking succeeds and must be finalized with skd_ir_module_fini.
+	skd_link :: proc(options: ^SKDLinkOptions, output: ^SKDIRModule, ctx: ^SKDContext) -> SKDStatus ---
 }
 
 SKD_F16_MANTISSA :: 10
@@ -3397,31 +3960,31 @@ SKD_ILOGB_INF    :: 0x7fffffff
 @(default_calling_convention="c")
 foreign lib {
 	skd_f16_modf        :: proc(x: SKDFloat16, whole: ^SKDFloat16) -> SKDFloat16 ---
-	skd_f16_scalbn      :: proc(x: SKDFloat16, n: SKDSint32) -> SKDFloat16 ---
-	skd_f16_frexp       :: proc(x: SKDFloat16, exponent: ^SKDSint32) -> SKDFloat16 ---
-	skd_f16_rint        :: proc(x: SKDFloat16) -> SKDFloat16 ---
-	skd_f16_fmod        :: proc(x: SKDFloat16, y: SKDFloat16) -> SKDFloat16 ---
 	skd_f16_ilogb       :: proc(x: SKDFloat16) -> SKDSint32 ---
+	skd_f16_scalbn      :: proc(x: SKDFloat16, n: SKDSint32) -> SKDFloat16 ---
+	skd_f16_significand :: proc(x: SKDFloat16) -> SKDFloat16 ---
+	skd_f16_rint        :: proc(x: SKDFloat16) -> SKDFloat16 ---
+	skd_f16_round       :: proc(x: SKDFloat16) -> SKDFloat16 ---
+	skd_f16_frexp       :: proc(x: SKDFloat16, exponent: ^SKDSint32) -> SKDFloat16 ---
 	skd_f16_floor       :: proc(x: SKDFloat16) -> SKDFloat16 ---
 	skd_f16_trunc       :: proc(x: SKDFloat16) -> SKDFloat16 ---
 	skd_f16_ceil        :: proc(x: SKDFloat16) -> SKDFloat16 ---
-	skd_f16_round       :: proc(x: SKDFloat16) -> SKDFloat16 ---
-	skd_f16_significand :: proc(x: SKDFloat16) -> SKDFloat16 ---
+	skd_f16_fmod        :: proc(x: SKDFloat16, y: SKDFloat16) -> SKDFloat16 ---
 }
 
 @(default_calling_convention="c")
 foreign lib {
-	skd_f32_modf        :: proc(x: SKDFloat32, whole: ^SKDFloat32) -> SKDFloat32 ---
 	skd_f32_significand :: proc(x: SKDFloat32) -> SKDFloat32 ---
-	skd_f32_frexp       :: proc(x: SKDFloat32, exponent: ^SKDSint32) -> SKDFloat32 ---
-	skd_f32_rint        :: proc(x: SKDFloat32) -> SKDFloat32 ---
+	skd_f32_ilogb       :: proc(x: SKDFloat32) -> SKDSint32 ---
+	skd_f32_modf        :: proc(x: SKDFloat32, whole: ^SKDFloat32) -> SKDFloat32 ---
 	skd_f32_fmod        :: proc(x: SKDFloat32, y: SKDFloat32) -> SKDFloat32 ---
-	skd_f32_ceil        :: proc(x: SKDFloat32) -> SKDFloat32 ---
+	skd_f32_rint        :: proc(x: SKDFloat32) -> SKDFloat32 ---
+	skd_f32_round       :: proc(x: SKDFloat32) -> SKDFloat32 ---
+	skd_f32_frexp       :: proc(x: SKDFloat32, exponent: ^SKDSint32) -> SKDFloat32 ---
+	skd_f32_scalbn      :: proc(x: SKDFloat32, n: SKDSint32) -> SKDFloat32 ---
 	skd_f32_trunc       :: proc(x: SKDFloat32) -> SKDFloat32 ---
 	skd_f32_floor       :: proc(x: SKDFloat32) -> SKDFloat32 ---
-	skd_f32_round       :: proc(x: SKDFloat32) -> SKDFloat32 ---
-	skd_f32_scalbn      :: proc(x: SKDFloat32, n: SKDSint32) -> SKDFloat32 ---
-	skd_f32_ilogb       :: proc(x: SKDFloat32) -> SKDSint32 ---
+	skd_f32_ceil        :: proc(x: SKDFloat32) -> SKDFloat32 ---
 }
 
 @(default_calling_convention="c")
@@ -3431,11 +3994,11 @@ foreign lib {
 	skd_f64_scalbn      :: proc(x: SKDFloat64, n: SKDSint32) -> SKDFloat64 ---
 	skd_f64_significand :: proc(x: SKDFloat64) -> SKDFloat64 ---
 	skd_f64_rint        :: proc(x: SKDFloat64) -> SKDFloat64 ---
+	skd_f64_ceil        :: proc(x: SKDFloat64) -> SKDFloat64 ---
+	skd_f64_floor       :: proc(x: SKDFloat64) -> SKDFloat64 ---
 	skd_f64_round       :: proc(x: SKDFloat64) -> SKDFloat64 ---
 	skd_f64_frexp       :: proc(x: SKDFloat64, exponent: ^SKDSint32) -> SKDFloat64 ---
-	skd_f64_floor       :: proc(x: SKDFloat64) -> SKDFloat64 ---
 	skd_f64_trunc       :: proc(x: SKDFloat64) -> SKDFloat64 ---
-	skd_f64_ceil        :: proc(x: SKDFloat64) -> SKDFloat64 ---
 	skd_f64_fmod        :: proc(x: SKDFloat64, y: SKDFloat64) -> SKDFloat64 ---
 }
 
@@ -3504,113 +4067,6 @@ foreign lib {
 	// and selects between the results. Inner ifs are converted before outer ones.
 	skd_opt_ifconv :: proc(module: ^SKDIRModule, converted: ^SKDLength, ctx: ^SKDContext) ---
 	skd_opt_invert :: proc(module: ^SKDIRModule, inverted: ^SKDLength, ctx: ^SKDContext) ---
-}
-
-BTO_AFFINE_TERMS :: 4
-BTO_AFFINE_HUGE  :: 0x3fffffffffffffff
-BTO_AFFINE_NONE  :: 0xffffffff
-
-BTOAffineSlot :: enum i32 {
-	LANES     = 0,
-	LENGTH    = 1,
-	LAYERS    = 2,
-	SAMPLES   = 3,
-	UNCOUNTED = 4,
-}
-
-BTOAffineResult :: enum i32 {
-	ALWAYS    = 0,
-	SOMETIMES = 1,
-	NEVER     = 2,
-}
-
-BTOAffineSpan :: struct {
-	low:  SKDSint64,
-	high: SKDSint64,
-}
-
-BTOAffineSet :: struct {
-	inexact: SKDBool,
-
-	spans: struct {
-		buffer: [16]BTOAffineSpan,
-		length: SKDLength,
-	},
-}
-
-BTOAffineTerm :: struct {
-	unknown: SKDUint32,
-	scale:   SKDSint64,
-}
-
-BTOAffine :: struct {
-	bits: SKDUint32,
-	sign: SKDBool,
-	low:  SKDSint64,
-	high: SKDSint64,
-
-	terms: struct {
-		buffer: [4]BTOAffineTerm,
-		length: SKDLength,
-	},
-}
-
-BTOAffineUnknown :: struct {
-	name:    SKDString,
-	set:     BTOAffineSet,
-	least:   BTOAffine,
-	most:    BTOAffine,
-	bounded: SKDBool,
-}
-
-BTOAffineSpace :: struct {
-	ctx:      ^SKDContext,
-	unknowns: ^BTOAffineUnknown,
-}
-
-BTOAffineProof :: struct {
-	result:  BTOAffineResult,
-	unknown: SKDUint32,
-	witness: SKDSint64,
-	want:    BTOAffineSet,
-	have:    BTOAffineSet,
-}
-
-@(default_calling_convention="c")
-foreign lib {
-	bto_affine_value      :: proc(type: ^SKDType, value: SKDUint64) -> SKDSint64 ---
-	bto_affine_mul_sat    :: proc(a: SKDSint64, b: SKDSint64) -> SKDSint64 ---
-	bto_affine_set        :: proc(low: SKDSint64, high: SKDSint64) -> BTOAffineSet ---
-	bto_affine_type_set   :: proc(type: ^SKDType) -> BTOAffineSet ---
-	bto_affine_least      :: proc(set: ^BTOAffineSet) -> SKDSint64 ---
-	bto_affine_most       :: proc(set: ^BTOAffineSet) -> SKDSint64 ---
-	bto_affine_add_span   :: proc(set: ^BTOAffineSet, low: SKDSint64, high: SKDSint64) ---
-	bto_affine_intersect  :: proc(a: ^BTOAffineSet, b: ^BTOAffineSet) -> BTOAffineSet ---
-	bto_affine_union      :: proc(a: ^BTOAffineSet, b: ^BTOAffineSet) -> BTOAffineSet ---
-	bto_affine_within     :: proc(inner: ^BTOAffineSet, outer: ^BTOAffineSet) -> SKDBool ---
-	bto_affine_print      :: proc(stream: ^SKDStream, set: ^BTOAffineSet, top: SKDSint64) ---
-	bto_affine_relation   :: proc(op: SKDOperator, negate: SKDBool) -> BTOAffineSet ---
-	bto_affine_counts     :: proc(slot: BTOAffineSlot) -> BTOAffineSet ---
-	bto_affine_values     :: proc(param: ^SKDType) -> BTOAffineSet ---
-	bto_affine_range      :: proc(ctx: ^SKDContext, owner: ^SKDType, index: SKDUint32) -> BTOAffineSet ---
-	bto_affine_ranges_of  :: proc(ctx: ^SKDContext, owner: ^SKDType, sets: ^BTOAffineSet) ---
-	bto_affine_exact      :: proc(value: SKDSint64) -> BTOAffine ---
-	bto_affine_interval   :: proc(low: SKDSint64, high: SKDSint64) -> BTOAffine ---
-	bto_affine_unknown    :: proc(unknown: SKDUint32) -> BTOAffine ---
-	bto_affine_is_exact   :: proc(form: ^BTOAffine) -> SKDBool ---
-	bto_affine_add        :: proc(space: ^BTOAffineSpace, a: ^BTOAffine, b: ^BTOAffine) -> BTOAffine ---
-	bto_affine_scale      :: proc(form: ^BTOAffine, scale: SKDSint64) -> BTOAffine ---
-	bto_affine_sub        :: proc(space: ^BTOAffineSpace, a: ^BTOAffine, b: ^BTOAffine) -> BTOAffine ---
-	bto_affine_hull       :: proc(space: ^BTOAffineSpace, form: ^BTOAffine) -> BTOAffineSpan ---
-	bto_affine_fit        :: proc(form: ^BTOAffine, type: ^SKDType) -> BTOAffine ---
-	bto_affine_normalize  :: proc(space: ^BTOAffineSpace, form: ^BTOAffine) -> BTOAffine ---
-	bto_affine_space_init :: proc(space: ^BTOAffineSpace, ctx: ^SKDContext) ---
-	bto_affine_space_fini :: proc(space: ^BTOAffineSpace) ---
-	bto_affine_push       :: proc(space: ^BTOAffineSpace, name: SKDString, set: ^BTOAffineSet) -> SKDUint32 ---
-	bto_affine_bound      :: proc(space: ^BTOAffineSpace, unknown: SKDUint32, least: ^BTOAffine, most: ^BTOAffine) ---
-	bto_affine_prove      :: proc(space: ^BTOAffineSpace, form: ^BTOAffine, allowed: ^BTOAffineSet, proof: ^BTOAffineProof) ---
-	bto_affine_solve      :: proc(form: ^BTOAffine, allowed: ^BTOAffineSet) -> BTOAffineSet ---
-	bto_affine_explain    :: proc(stream: ^SKDStream, space: ^BTOAffineSpace, proof: ^BTOAffineProof) ---
 }
 
 BTOTokenKind :: enum i32 {
@@ -3725,6 +4181,13 @@ BTOTokenFlag :: enum i32 {
 	BITWISE  = 512,
 }
 
+BTOTokenRow :: struct {
+	text:       SKDString,
+	op:         SKDOperator,
+	flags:      SKDUint16,
+	precedence: SKDUint8,
+}
+
 BTOToken :: struct {
 	kind:     BTOTokenKind,
 	location: SKDLocation,
@@ -3744,9 +4207,7 @@ BTOLexer :: struct {
 
 @(default_calling_convention="c")
 foreign lib {
-	bto_token_kind_name    :: proc(kind: BTOTokenKind) -> SKDString ---
-	bto_token_operator     :: proc(kind: BTOTokenKind) -> SKDOperator ---
-	bto_lex_literal        :: proc(token: BTOTokenKind, text: SKDString, type: ^SKDType, negate: SKDBool) -> SKDUint64 ---
+	bto_token_row          :: proc(kind: BTOTokenKind) -> ^BTOTokenRow ---
 	bto_lex_init           :: proc(lexer: ^BTOLexer, source: SKDString) ---
 	bto_lex_tokens         :: proc(lexer: ^BTOLexer, tokens: ^BTOToken, count: SKDLength) -> SKDLength ---
 	bto_lex_split_doc_line :: proc(doc: ^SKDString, line: ^SKDString) -> SKDBool ---
@@ -3759,50 +4220,50 @@ BTOASTNodes :: struct {
 
 BTOASTKind :: enum i32 {
 	ROOT          = 0,
-	POISON        = 1,
-	MODULE        = 2,
-	IMPORT        = 3,
-	USING         = 4,
-	USING_MODULE  = 5,
-	FN            = 6,
-	PARAM         = 7,
-	PARAMS        = 8,
-	WITH          = 9,
-	WITH_PARAM    = 10,
-	GENERICS      = 11,
-	REQUIRES      = 12,
-	GENERIC       = 13,
-	STRUCT        = 14,
-	FIELD         = 15,
-	FIELDS        = 16,
-	ENUM          = 17,
-	ENUMERATOR    = 18,
-	DOMAIN        = 19,
-	ALIAS         = 20,
-	DECL          = 21,
-	LET           = 22,
-	PATTERN       = 23,
-	BIT_FIELD     = 24,
-	CONST         = 25,
-	ATTR          = 26,
-	ATTRS         = 27,
-	BLOCK         = 28,
-	IF            = 29,
-	FOR           = 30,
-	CONST_IF      = 31,
-	CONST_FOR     = 32,
-	RETURN        = 33,
-	BREAK         = 34,
-	CONTINUE      = 35,
-	KILL          = 36,
-	DEMOTE        = 37,
-	ASSIGN        = 38,
-	EXPR_STMT     = 39,
-	IDENT         = 40,
-	LIT_INT       = 41,
-	LIT_FLOAT     = 42,
-	LIT_STRING    = 43,
-	LIT_BOOL      = 44,
+	POISON_TYPE   = 1,
+	POISON_EXPR   = 2,
+	POISON_STMT   = 3,
+	POISON_DECL   = 4,
+	MODULE        = 5,
+	IMPORT        = 6,
+	USING         = 7,
+	USING_MODULE  = 8,
+	FN            = 9,
+	PARAM         = 10,
+	PARAMS        = 11,
+	WITH          = 12,
+	WITH_PARAM    = 13,
+	GENERICS      = 14,
+	REQUIRES      = 15,
+	GENERIC       = 16,
+	STRUCT        = 17,
+	FIELD         = 18,
+	FIELDS        = 19,
+	ENUM          = 20,
+	ENUMERATOR    = 21,
+	DOMAIN        = 22,
+	ALIAS         = 23,
+	DECL          = 24,
+	LET           = 25,
+	PATTERN       = 26,
+	BIT_FIELD     = 27,
+	CONST         = 28,
+	ATTR          = 29,
+	ATTRS         = 30,
+	BLOCK         = 31,
+	IF            = 32,
+	FOR           = 33,
+	CONST_IF      = 34,
+	CONST_FOR     = 35,
+	RETURN        = 36,
+	BREAK         = 37,
+	CONTINUE      = 38,
+	KILL          = 39,
+	DEMOTE        = 40,
+	ASSIGN        = 41,
+	EXPR_STMT     = 42,
+	IDENT         = 43,
+	LITERAL       = 44,
 	SELECTOR      = 45,
 	UNARY         = 46,
 	REF           = 47,
@@ -3821,20 +4282,86 @@ BTOASTKind :: enum i32 {
 	COMPOUND      = 60,
 	PACK          = 61,
 	TYPE_NAME     = 62,
-	TYPE_ARRAY    = 63,
-	TYPE_VECTOR   = 64,
-	TYPE_MATRIX   = 65,
-	TYPE_UNSIZED  = 66,
-	TYPE_INFERRED = 67,
-	TYPE_TABLE    = 68,
-	TYPE_IMAGE    = 69,
-	TYPE_SAMPLED  = 70,
-	TYPE_TEXTURE  = 71,
-	TYPE_LAYER    = 72,
-	TYPE_TUPLE    = 73,
-	TYPE_REF      = 74,
-	TYPE_FUNCTION = 75,
-	TYPE_SPACE    = 76,
+	TYPE_BRACKET  = 63,
+	TYPE_TUPLE    = 64,
+	TYPE_REF      = 65,
+	TYPE_FUNCTION = 66,
+	TYPE_SPACE    = 67,
+}
+
+// Attributes by ID: the rows of tab/attribute.inl, then the builtins of SKDIRBuiltin from
+// BTO_ATTR_BUILTINS. Names that are neither are BTO_ATTR_UNKNOWN.
+BTOAttr :: enum i32 {
+	STAGE            = 0,
+	WORKGROUP_SIZE   = 1,
+	WORKGROUP_LIMIT  = 2,
+	EARLY_DEPTH_TEST = 3,
+	EXPORT           = 4,
+	OPCODE           = 5,
+	INTRINSIC        = 6,
+	CONST            = 7,
+	OPERAND          = 8,
+	LAYOUT           = 9,
+	INTERPOLATE      = 10,
+	INVARIANT        = 11,
+	FORMAT           = 12,
+	MATH             = 13,
+	INLINE           = 14,
+	HEAP             = 15,
+	ATTRIBUTE        = 16,
+	CONTEXT          = 17,
+	LOCATION         = 18,
+	COLOR            = 19,
+	STORAGE          = 20,
+	CONSTANT         = 21,
+	IMMEDIATE        = 22,
+	IMAGE            = 23,
+	TEXTURE          = 24,
+	SAMPLER          = 25,
+	BUILTINS         = 26,
+	UNKNOWN          = 63,
+}
+
+BTOBracket :: enum i32 {
+	ARRAY   = 0,
+	TABLE   = 1,
+	LAYER   = 2,
+	VECTOR  = 3,
+	MATRIX  = 4,
+	IMAGE   = 5,
+	SAMPLED = 6,
+	TEXTURE = 7,
+}
+
+BTOChannels :: enum i32 {
+	NONE      = 0,
+	R         = 1,
+	RG        = 2,
+	RGBA      = 3,
+	R11G11B10 = 4,
+	RGB10A2   = 5,
+	COUNT     = 6,
+}
+
+BTOEncoding :: enum i32 {
+	F32     = 0,
+	F16     = 1,
+	I32     = 2,
+	I16     = 3,
+	I8      = 4,
+	U32     = 5,
+	U16     = 6,
+	U8      = 7,
+	UNORM16 = 8,
+	UNORM8  = 9,
+	SNORM16 = 10,
+	SNORM8  = 11,
+	COUNT   = 12,
+}
+
+@(default_calling_convention="c")
+foreign lib {
+	bto_ast_image_format :: proc(channels: BTOChannels, encoding: BTOEncoding, texel: SKDScalarKind) -> SKDIRFormat ---
 }
 
 BTOASTClass :: enum i32 {
@@ -3847,17 +4374,23 @@ BTOASTClass :: enum i32 {
 }
 
 BTOASTNode :: struct {
-	kind:     SKDUint8,
-	op:       SKDUint8,
-	count:    SKDUint32,
-	location: [2]SKDLocation,
-	resolved: ^SKDType,
-	constant: ^SKDConst,
+	kind:      SKDUint8,
+	op:        SKDUint8,
+	constancy: SKDUint8, // bits of BTOSemaConst, set by sema
+	count:     SKDUint32,
+	location:  [2]SKDLocation,
+	resolved:  ^SKDType,
+	constant:  ^SKDConst,
 }
 
 BTOASTLiteral :: struct {
-	node: BTOASTNode,
-	text: SKDString,
+	node:      BTOASTNode,
+	text:      SKDString,
+	integer:   SKDUint64,
+	truncated: SKDUint64, // magnitude of a float literal truncated toward zero
+	single:    SKDUint32, // f32 bits of a number literal
+	half:      SKDUint32, // f32 bits of a number literal rounded to f16
+	fits:      SKDBool,
 }
 
 BTOASTStmt :: struct {
@@ -3875,58 +4408,82 @@ BTOASTExpr :: struct {
 BTOASTRef :: struct {
 	expr:  BTOASTExpr,
 	name:  SKDString,
-	index: SKDUint32, // position of a field or enumerator, or scope with stages above it for a function, set by sema
+	index: SKDUint32, // position of a field or enumerator, or scope with stages above it for a function, set by sema, the BTOAttr of an attribute, or the SKDSpace of a space plus 1
 	at:    SKDLocation,
 }
 
 BTOASTDecl :: struct {
-	ref:   BTOASTRef,
-	attrs: ^BTOASTNode,
-	doc:   SKDString,
+	ref:        BTOASTRef,
+	attrs:      ^BTOASTNode,
+	doc:        SKDString,
+	attributes: SKDUint64, // bit per BTOAttr of the attributes, set by bto_ast_mark_attrs
+	stage:      SKDUint8,  // SKDIRStage of an entry point, SKD_IR_STAGE_COUNT for a bad stage
+	bind:       SKDUint8,  // SKDIRBind of a field's first binding attribute
+	binding:    SKDUint8,  // BTOAttr of a field's first binding attribute
+	second:     SKDUint32, // position of a field's second binding attribute plus 1, or 0
+}
+
+BTOASTPart :: struct {
+	item:   ^BTOASTNode,
+	type:   ^SKDType,
+	child:  SKDLength,
+	part:   SKDLength,
+	slot:   SKDLength,
+	offset: SKDLength,
+}
+
+BTOASTSubject :: enum i32 {
+	FN     = 1,
+	ENTRY  = 2,
+	TYPE   = 4,
+	CONST  = 8,
+	FIELD  = 16,
+	BLOCK  = 32,
+	STRUCT = 64,
+}
+
+BTOASTKindRow :: struct {
+	text:     SKDString,
+	cls:      SKDUint8,
+	subjects: SKDUint8,
+	items:    SKDUint8,
 }
 
 BTOAST :: struct {
-	arena:    SKDArena,    // backed by the context's system allocator
-	name:     SKDString,
-	path:     SKDString,
+	arena:    SKDArena,     // backed by the context's system allocator
+	types:    SKDTypeTable, // backed by BTOAST::arena
+	name:     SKDString,    // file name
+	path:     SKDString,    // resolved file path
+	module:   SKDString,    // module name from 'module foo;', or empty
 	source:   SKDString,
-	lines:    SKDLines,    // backed by BTOAST::arena
+	lines:    SKDLines,     // backed by BTOAST::arena
 	hash:     SKDDigest,
 	root:     ^BTOASTNode,
-	imported: BTOASTNodes, // nodes made by sema for exports of the imports
-}
+	imported: BTOASTNodes,  // nodes made by sema for exports of the imports
+	imports:  SKDIRNames,   // imported module names, backed by BTOAST::arena
 
-BTOParser :: struct {
-	ctx:    ^SKDContext,
-	status: SKDStatus,
-	ast:    ^BTOAST,
-	lexer:  BTOLexer,
+	provided: struct {
+		table:  SKDTable,      // with-providers per call, backed by BTOAST::arena
+		keys:   ^^BTOASTNode,  // with-providers per call, backed by BTOAST::arena
+		values: ^^^BTOASTNode, // with-providers per call, backed by BTOAST::arena
+	}, // with-providers per call, backed by BTOAST::arena
 
-	tokens: struct {
-		buffer: [64]BTOToken,
-		length: SKDLength,
-	},
-
-	next:      SKDLength,
-	token:     BTOToken, // reads as the end of the input while the parser unwinds
-	held:      BTOToken, // the real token while the parser unwinds
-	depth:     SKDUint32,
-	peak:      SKDUint32,
-	open:      SKDLength,
-	header:    SKDBool,
-	unwinding: SKDBool,
-	last:      SKDLocation,
+	failed: SKDBool,
 }
 
 @(default_calling_convention="c")
 foreign lib {
-	bto_ast_kind_name        :: proc(kind: BTOASTKind) -> SKDString ---
-	bto_ast_attribute        :: proc(node: ^BTOASTNode, name: SKDString) -> ^BTOASTNode ---
+	bto_ast_mark_attrs       :: proc(node: ^BTOASTNode) ---
+	bto_ast_literal_value    :: proc(node: ^BTOASTNode, type: ^SKDType, negate: SKDBool) -> SKDUint64 ---
+	bto_ast_attr             :: proc(node: ^BTOASTNode, id: BTOAttr) -> ^BTOASTNode ---
 	bto_ast_count_items      :: proc(list: ^BTOASTNode, first: SKDLength) -> SKDLength ---
-	bto_ast_find_item        :: proc(list: ^BTOASTNode, first: SKDLength, index: SKDLength, part: ^SKDLength) -> ^BTOASTNode ---
-	bto_ast_part_values      :: proc(item: ^BTOASTNode, part: SKDLength) -> ^SKDUint64 ---
-	bto_ast_find_arg_value   :: proc(list: ^BTOASTNode, first: SKDLength, index: SKDLength, from: ^^BTOASTNode, value: ^SKDUint64) -> SKDBool ---
-	bto_ast_stage            :: proc(fn: ^BTOASTNode) -> SKDUint8 ---
+	bto_ast_part_first       :: proc(list: ^BTOASTNode, first: SKDLength) -> BTOASTPart ---
+	bto_ast_arg_first        :: proc(call: ^BTOASTNode) -> BTOASTPart ---
+	bto_ast_part_next        :: proc(list: ^BTOASTNode, part: ^BTOASTPart) ---
+	bto_ast_find_part        :: proc(list: ^BTOASTNode, first: SKDLength, slot: SKDLength) -> BTOASTPart ---
+	bto_ast_find_arg         :: proc(call: ^BTOASTNode, slot: SKDLength) -> BTOASTPart ---
+	bto_ast_find_arg_value   :: proc(list: ^BTOASTNode, first: SKDLength, slot: SKDLength, from: ^^BTOASTNode, value: ^SKDUint64) -> SKDBool ---
+	bto_ast_math             :: proc(node: ^BTOASTNode, otherwise: SKDUint8) -> SKDUint8 ---
 	bto_ast_body             :: proc(fn: ^BTOASTNode) -> ^BTOASTNode ---
 	bto_ast_with             :: proc(fn: ^BTOASTNode) -> ^BTOASTNode ---
 	bto_ast_requires         :: proc(fn: ^BTOASTNode) -> ^BTOASTNode ---
@@ -3939,19 +4496,142 @@ foreign lib {
 	bto_ast_has_const_params :: proc(fn: ^BTOASTNode) -> SKDBool ---
 	bto_ast_scope            :: proc(node: ^BTOASTNode) -> SKDUint8 ---
 	bto_ast_endless          :: proc(loop: ^BTOASTNode) -> SKDBool ---
-	bto_ast_declared         :: proc(node: ^BTOASTNode, space: SKDString) -> SKDBool ---
+	bto_ast_declared         :: proc(node: ^BTOASTNode, space: SKDSpace) -> SKDBool ---
 	bto_ast_init             :: proc(ast: ^BTOAST, ctx: ^SKDContext) ---
 	bto_ast_new              :: proc(ctx: ^SKDContext, ast: ^BTOAST, kind: BTOASTKind, loc: SKDLocation, children: ^^BTOASTNode, count: SKDLength, spare: SKDLength, result: ^^BTOASTNode) -> SKDBool ---
+	bto_ast_provide          :: proc(ast: ^BTOAST, ctx: ^SKDContext, call: ^BTOASTNode, providers: ^^BTOASTNode, count: SKDLength) ---
+	bto_ast_providers        :: proc(ast: ^BTOAST, call: ^BTOASTNode) -> ^^BTOASTNode ---
 	bto_ast_fini             :: proc(ast: ^BTOAST) ---
-	bto_parse_init           :: proc(parser: ^BTOParser, ast: ^BTOAST) ---
-	bto_parse                :: proc(parser: ^BTOParser, name: SKDString, source: SKDString, ctx: ^SKDContext) -> SKDStatus ---
-	bto_ast_print            :: proc(stream: ^SKDStream, ast: ^BTOAST) ---
-	bto_ast_diagnostic       :: proc(ast: ^BTOAST, status: SKDStatus, loc: SKDLocation) -> SKDDiagnostic ---
-	bto_ast_locate           :: proc(udata: rawptr, at: SKDLocation) -> SKDDiagnostic ---
-	bto_ast_attach           :: proc(ast: ^BTOAST, status: SKDStatus, loc: SKDLocation, kind: SKDDiagnosticKind) -> SKDDiagnostic ---
-	bto_ast_poisoned         :: proc(node: ^BTOASTNode) -> SKDBool ---
-	bto_parse_is             :: proc(kind: BTOTokenKind, flag: BTOTokenFlag) -> SKDBool ---
-	bto_ast_find             :: proc(node: ^BTOASTNode, offset: SKDLocation) -> ^BTOASTNode ---
+
+	// Syntax-only parse into an uninitialized 'ast' without running semantic analysis.
+	bto_parse_syntax   :: proc(name: SKDString, source: SKDString, ast: ^BTOAST, ctx: ^SKDContext) -> SKDStatus ---
+	bto_ast_print      :: proc(stream: ^SKDStream, ast: ^BTOAST) ---
+	bto_ast_diagnostic :: proc(ast: ^BTOAST, status: SKDStatus, loc: SKDLocation) -> SKDDiagnostic ---
+	bto_ast_locate     :: proc(udata: rawptr, at: SKDLocation) -> SKDDiagnostic ---
+	bto_ast_attach     :: proc(ast: ^BTOAST, status: SKDStatus, loc: SKDLocation, kind: SKDDiagnosticKind) -> SKDDiagnostic ---
+	bto_parse_is       :: proc(kind: BTOTokenKind, flag: BTOTokenFlag) -> SKDBool ---
+	bto_ast_find       :: proc(node: ^BTOASTNode, offset: SKDLocation) -> ^BTOASTNode ---
+}
+
+BTO_AFFINE_TERMS :: 4
+BTO_AFFINE_HUGE  :: 0x3fffffffffffffff
+BTO_AFFINE_NONE  :: 0xffffffff
+
+BTOAffineSlot :: enum i32 {
+	LANES     = 0,
+	LENGTH    = 1,
+	LAYERS    = 2,
+	SAMPLES   = 3,
+	UNCOUNTED = 4,
+}
+
+BTOAffineResult :: enum i32 {
+	ALWAYS    = 0,
+	SOMETIMES = 1,
+	NEVER     = 2,
+}
+
+BTOAffineSpan :: struct {
+	low:  SKDSint64,
+	high: SKDSint64,
+}
+
+BTOAffineSet :: struct {
+	inexact: SKDBool,
+
+	spans: struct {
+		buffer: [16]BTOAffineSpan,
+		length: SKDLength,
+	},
+}
+
+BTOAffineSlotRow :: struct {
+	kinds:    SKDUint32,
+	brackets: SKDUint32,
+	arg:      SKDLength,
+	counts:   BTOAffineSet,
+	message:  SKDString,
+}
+
+BTOAffineTerm :: struct {
+	unknown: SKDUint32,
+	scale:   SKDSint64,
+}
+
+BTOAffine :: struct {
+	bits: SKDUint32,
+	sign: SKDBool,
+	low:  SKDSint64,
+	high: SKDSint64,
+
+	terms: struct {
+		buffer: [4]BTOAffineTerm,
+		length: SKDLength,
+	},
+}
+
+BTOAffineUnknown :: struct {
+	name:    SKDString,
+	set:     BTOAffineSet,
+	least:   BTOAffine,
+	most:    BTOAffine,
+	bounded: SKDBool,
+}
+
+BTOAffineSpace :: struct {
+	ctx:      ^SKDContext,
+	unknowns: ^BTOAffineUnknown,
+}
+
+BTOAffineProof :: struct {
+	result:  BTOAffineResult,
+	unknown: SKDUint32,
+	witness: SKDSint64,
+	want:    BTOAffineSet,
+	have:    BTOAffineSet,
+}
+
+@(default_calling_convention="c")
+foreign lib {
+	bto_affine_value        :: proc(type: ^SKDType, value: SKDUint64) -> SKDSint64 ---
+	bto_affine_mul_sat      :: proc(a: SKDSint64, b: SKDSint64) -> SKDSint64 ---
+	bto_affine_set          :: proc(low: SKDSint64, high: SKDSint64) -> BTOAffineSet ---
+	bto_affine_type_set     :: proc(type: ^SKDType) -> BTOAffineSet ---
+	bto_affine_least        :: proc(set: ^BTOAffineSet) -> SKDSint64 ---
+	bto_affine_most         :: proc(set: ^BTOAffineSet) -> SKDSint64 ---
+	bto_affine_add_span     :: proc(set: ^BTOAffineSet, low: SKDSint64, high: SKDSint64) ---
+	bto_affine_intersect    :: proc(a: ^BTOAffineSet, b: ^BTOAffineSet) -> BTOAffineSet ---
+	bto_affine_union        :: proc(a: ^BTOAffineSet, b: ^BTOAffineSet) -> BTOAffineSet ---
+	bto_affine_within       :: proc(inner: ^BTOAffineSet, outer: ^BTOAffineSet) -> SKDBool ---
+	bto_affine_print        :: proc(stream: ^SKDStream, set: ^BTOAffineSet, top: SKDSint64) ---
+	bto_affine_relation     :: proc(op: SKDOperator, negate: SKDBool) -> BTOAffineSet ---
+	bto_affine_bracket_slot :: proc(bracket: BTOBracket) -> BTOAffineSlot ---
+	bto_affine_values       :: proc(param: ^SKDType) -> BTOAffineSet ---
+	bto_affine_range        :: proc(ctx: ^SKDContext, owner: ^SKDType, index: SKDUint32) -> BTOAffineSet ---
+	bto_affine_ranges_of    :: proc(ctx: ^SKDContext, owner: ^SKDType, sets: ^BTOAffineSet) ---
+	bto_affine_exact        :: proc(value: SKDSint64) -> BTOAffine ---
+	bto_affine_interval     :: proc(low: SKDSint64, high: SKDSint64) -> BTOAffine ---
+	bto_affine_unknown      :: proc(unknown: SKDUint32) -> BTOAffine ---
+	bto_affine_is_exact     :: proc(form: ^BTOAffine) -> SKDBool ---
+	bto_affine_add          :: proc(space: ^BTOAffineSpace, a: ^BTOAffine, b: ^BTOAffine) -> BTOAffine ---
+	bto_affine_scale        :: proc(form: ^BTOAffine, scale: SKDSint64) -> BTOAffine ---
+	bto_affine_sub          :: proc(space: ^BTOAffineSpace, a: ^BTOAffine, b: ^BTOAffine) -> BTOAffine ---
+	bto_affine_hull         :: proc(space: ^BTOAffineSpace, form: ^BTOAffine) -> BTOAffineSpan ---
+	bto_affine_fit          :: proc(form: ^BTOAffine, type: ^SKDType) -> BTOAffine ---
+	bto_affine_normalize    :: proc(space: ^BTOAffineSpace, form: ^BTOAffine) -> BTOAffine ---
+
+	// Make the form of 'a op b'. Sums and scales by a constant are exact and other arithmetic is
+	// widened to an interval. A comparison or logical operator is 0 or 1 when decided and the interval
+	// [0, 1] otherwise.
+	bto_affine_apply         :: proc(space: ^BTOAffineSpace, op: SKDOperator, a: ^BTOAffine, b: ^BTOAffine) -> BTOAffine ---
+	bto_affine_type_interval :: proc(type: ^SKDType) -> BTOAffine ---
+	bto_affine_space_init    :: proc(space: ^BTOAffineSpace, ctx: ^SKDContext) ---
+	bto_affine_space_fini    :: proc(space: ^BTOAffineSpace) ---
+	bto_affine_push          :: proc(space: ^BTOAffineSpace, name: SKDString, set: ^BTOAffineSet) -> SKDUint32 ---
+	bto_affine_bound         :: proc(space: ^BTOAffineSpace, unknown: SKDUint32, least: ^BTOAffine, most: ^BTOAffine) ---
+	bto_affine_prove         :: proc(space: ^BTOAffineSpace, form: ^BTOAffine, allowed: ^BTOAffineSet, proof: ^BTOAffineProof) ---
+	bto_affine_solve         :: proc(form: ^BTOAffine, allowed: ^BTOAffineSet) -> BTOAffineSet ---
+	bto_affine_explain       :: proc(stream: ^SKDStream, space: ^BTOAffineSpace, proof: ^BTOAffineProof) ---
 }
 
 BTOBuild :: struct {}
@@ -3963,14 +4643,69 @@ foreign lib {
 	bto_build_part          :: proc(build: ^BTOBuild, fns: BTOASTNodes) -> SKDStatus ---
 	bto_build_find_function :: proc(build: ^BTOBuild, fn: ^BTOASTNode, id: ^SKDUint32) -> SKDBool ---
 	bto_build_instance_of   :: proc(build: ^BTOBuild, call: ^BTOASTNode) -> ^SKDType ---
-	bto_build_rest          :: proc(build: ^BTOBuild, options: ^SKDEvalOptions) -> SKDStatus ---
+	bto_build_rest          :: proc(build: ^BTOBuild) -> SKDStatus ---
+}
+
+BTOSemaOptions :: struct {
+	ast:     ^BTOAST,
+	eval:    SKDEvalOptions,
+	imports: SKDIRModules,
+}
+
+@(default_calling_convention="c")
+foreign lib {
+	bto_sema_default_options :: proc() -> BTOSemaOptions ---
+	bto_sema                 :: proc(options: ^BTOSemaOptions, ctx: ^SKDContext) -> SKDStatus ---
+}
+
+// Callback invoked by bto_parse to load each module imported by the source and transitively by
+// those modules. Returns SKD_STATUS_OK and stores the loaded module in '*module' on success.
+BTOImportFn :: proc "c" (udata: rawptr, name: SKDString, at: SKDDiagnostic, module: ^^SKDIRModule) -> SKDStatus
+
+BTOImport :: struct {
+	fn:    BTOImportFn,
+	udata: rawptr,
+}
+
+BTOParseOptions :: struct {
+	name:    SKDString,      // source file name for diagnostics
+	source:  SKDString,      // Bento source text
+	eval:    SKDEvalOptions, // limits for const fn evaluation during type checking
+	imports: SKDIRModules,   // modules already loaded and available to 'import'
+	_import: BTOImport,      // optional callback to load imported modules on demand
+}
+
+BTOCompileOptions :: struct {
+	ast:  ^BTOAST,        // parsed and type-checked AST from bto_parse
+	eval: SKDEvalOptions, // limits for instantiation-time evaluation
+}
+
+@(default_calling_convention="c")
+foreign lib {
+	bto_parse_default_options   :: proc() -> BTOParseOptions ---
+	bto_compile_default_options :: proc() -> BTOCompileOptions ---
+
+	// Parse and type-check 'options->source' into an uninitialized 'ast'. 'ast' is initialized whether
+	// or not parsing succeeds and must be finalized with bto_ast_fini.
+	bto_parse :: proc(options: ^BTOParseOptions, ast: ^BTOAST, ctx: ^SKDContext) -> SKDStatus ---
+
+	// Compile the type-checked 'options->ast' into an uninitialized 'module'. 'module' is initialized
+	// whether or not compilation succeeds and must be finalized with skd_ir_module_fini.
+	bto_compile :: proc(options: ^BTOCompileOptions, module: ^SKDIRModule, ctx: ^SKDContext) -> SKDStatus ---
+}
+
+BTOEvalOptions :: struct {
+	ast:     ^BTOAST,
+	imports: SKDIRModules,
+	eval:    SKDEvalOptions,
 }
 
 BTOEval :: struct {
 	ctx:       ^SKDContext,
 	ast:       ^BTOAST,
-	home:      ^SKDIRModule,
 	imports:   SKDIRModules,
+	home:      SKDIRModule, // private IR module built for 'const fn' evaluation
+	build:     ^BTOBuild,   // builder into 'home'
 	module:    SKDIRModule,
 	evaluator: SKDEval,
 	builder:   SKDIRBuilder,
@@ -3981,20 +4716,13 @@ BTOEval :: struct {
 
 @(default_calling_convention="c")
 foreign lib {
-	bto_eval_init    :: proc(eval: ^BTOEval, ast: ^BTOAST, home: ^SKDIRModule, imports: SKDIRModules, options: ^SKDEvalOptions, ctx: ^SKDContext) ---
-	bto_eval_fini    :: proc(eval: ^BTOEval) ---
-	bto_eval_acquire :: proc(eval: ^BTOEval) ---
-	bto_eval_release :: proc(eval: ^BTOEval) ---
-	bto_eval_call    :: proc(eval: ^BTOEval, function: SKDUint32, instance: ^SKDType, args: ^SKDConst, result: ^SKDConst, from: SKDLocation) -> SKDStatus ---
-}
-
-BTOSemaOptions :: struct {
-	eval: SKDEvalOptions,
-}
-
-@(default_calling_convention="c")
-foreign lib {
-	bto_sema_default_options :: proc() -> BTOSemaOptions ---
-	bto_sema                 :: proc(ast: ^BTOAST, imports: SKDIRModules, module: ^SKDIRModule, options: ^BTOSemaOptions, ctx: ^SKDContext) -> SKDStatus ---
+	bto_eval_init        :: proc(options: ^BTOEvalOptions, eval: ^BTOEval, ctx: ^SKDContext) ---
+	bto_eval_fini        :: proc(eval: ^BTOEval) ---
+	bto_eval_acquire     :: proc(eval: ^BTOEval) ---
+	bto_eval_release     :: proc(eval: ^BTOEval) ---
+	bto_eval_has         :: proc(eval: ^BTOEval, fn: ^BTOASTNode, id: ^SKDUint32) -> SKDBool ---
+	bto_eval_build       :: proc(eval: ^BTOEval, fns: BTOASTNodes) -> SKDStatus ---
+	bto_eval_instance_of :: proc(eval: ^BTOEval, call: ^BTOASTNode) -> ^SKDType ---
+	bto_eval_call        :: proc(eval: ^BTOEval, function: SKDUint32, instance: ^SKDType, args: ^SKDConst, result: ^SKDConst, from: SKDLocation) -> SKDStatus ---
 }
 
