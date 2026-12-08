@@ -87,11 +87,11 @@ bento_open :: proc "c"(udata: rawptr, path: skd.SKDString, mode: skd.SKDFileMode
   return .OK
 }
 
-bento_close :: proc "c"(udata: rawptr, file: ^skd.SKDFile) {
+bento_close :: proc "c"(udata: rawptr, file: ^skd.SKDFile) -> skd.SKDStatus {
   ctx := cast(^runtime.Context)udata
   context = ctx^
 
-  os.close(cast(^os.File)file)
+  return os.close(cast(^os.File)file) == nil ? .OK : .INVALID
 }
 
 bento_query :: proc "c"(udata: rawptr, file: ^skd.SKDFile, length: ^skd.SKDUint64) -> skd.SKDBool {
@@ -165,7 +165,7 @@ Bento_Context :: struct {
   reporter: skd.SKDReporter,
 
   skd_context: skd.SKDContext,
-  parser: skd.BTOParser,
+  //parser: skd.BTOParser,
   ast: skd.BTOAST,
   // bento std module
   std_module: skd.SKDIRModule,
@@ -189,89 +189,80 @@ bento_init :: proc(ctx: ^Bento_Context) -> bool {
   ctx.reporter = { bento_display, &ctx.odin_ctx }
 
   skd.skd_context_init(&ctx.skd_context, &ctx.system, &ctx.reporter) or_return
-  skd.bto_ast_init(&ctx.ast, &ctx.skd_context)
-  skd.skd_ir_module_init(&ctx.module, &ctx.skd_context)
-  skd.skd_ir_module_init(&ctx.std_module, &ctx.skd_context)
-  skd.bto_parse_init(&ctx.parser, &ctx.ast)
   skd.skd_buffer_stream_init(&ctx.out, &ctx.skd_context, &ctx.heap)
 
-  data, err := os.read_entire_file(BENTO_STD_NAME, context.temp_allocator)
-  if err != nil {
-    log.errorf("Could not read '%s': %v", BENTO_STD_NAME, err)
-    return false
+  // Let's try loading std.sbc later
+  when false {
+    data, err := os.read_entire_file(BENTO_STD_NAME, context.temp_allocator)
+    if err != nil {
+      log.errorf("Could not read '%s': %v", BENTO_STD_NAME, err)
+      return false
+    }
+  
+    status := skd.skd_ir_image_read(&ctx.std_module, string(data), &ctx.skd_context)
+    if status == .OK {
+      status = skd.skd_ir_verify(&ctx.std_module, &ctx.skd_context)
+    }
+  
+    if status != .OK {
+      log.errorf("Could not use '%s': %v", BENTO_STD_NAME, status)
+    }
+    
+    return status == .OK
+  } else {
+    return true
   }
-
-  status := skd.skd_ir_image_read(&ctx.std_module, string(data), &ctx.skd_context)
-  if status == .OK {
-    status = skd.skd_ir_verify(&ctx.std_module, &ctx.skd_context)
-  }
-
-  if status != .OK {
-    log.errorf("Could not use '%s': %v", BENTO_STD_NAME, status)
-  }
-
-  return status == .OK
 }
 
-bento_compile_string :: proc(ctx: ^Bento_Context, path, source, target: string, entrypoint: string = "main", opt := u32(skd.SKDOptFlag.ALL), include_std := true) -> (code: string, status: skd.SKDStatus)
+bento_compile_string :: proc(ctx: ^Bento_Context, path, source, target: string, entrypoint: string = "main", include_std := true) -> (code: string, status: skd.SKDStatus)
 {
-  options := skd.skd_gen_default_options()
-  options.entry = entrypoint
-  options.opt = opt
-  // vulkan 1.0.0?
-  options.version = 100
+  parse := skd.bto_parse_default_options()
+  parse.name = path
+  parse.source = source
 
-  status = skd.bto_parse(&ctx.parser, path, source, &ctx.skd_context)
+  status = skd.bto_parse(&parse, &ctx.ast, &ctx.skd_context)
   if status == .OK {
-    when false {
-      tmp := &ctx.std_module
-      modules := skd.SKDIRModules {
-        buffer = &tmp,
-        length = 1,
-      }
-    } else {
-      modules := skd.SKDIRModules { nil, 0 }
-    }
+    compile := skd.bto_compile_default_options()
+    compile.ast = &ctx.ast
 
-    status = skd.bto_sema(&ctx.ast, modules, &ctx.module, nil, &ctx.skd_context)
-  }
-  when false {
+    status = skd.bto_compile(&compile, &ctx.module, &ctx.skd_context)
     if status == .OK {
-      tmp := []^skd.SKDIRModule{&ctx.std_module, &ctx.module}
-      eval_opt := skd.skd_eval_default_options()
-      status = skd.skd_link(&ctx.module, &tmp[0], u64(len(tmp)), &eval_opt, &ctx.skd_context)
+      // stats might be useful to log idk
+      status = skd.skd_opt(nil, &ctx.module, &ctx.stats, &ctx.skd_context)
     }
+    if status == .OK {
+      status = skd.skd_ir_verify(&ctx.module, &ctx.skd_context)
+    }
+    if status == .OK {
+      gen := skd.skd_gen_default_options()
+      gen.target = target
+      gen.entry = entrypoint
+      gen.opt = u32(skd.SKDOptFlag.ALL)
+      status = skd.skd_gen(&gen, &ctx.module, &ctx.out.stream, &ctx.skd_context)
+    }
+    skd.skd_ir_module_fini(&ctx.module)
   }
-  if status == .OK {
-    status = skd.skd_opt(&ctx.module, opt, &ctx.stats, &ctx.skd_context)
-  }
-  if status == .OK {
-    status = skd.skd_ir_verify(&ctx.module, &ctx.skd_context)
-  }
-  if status == .OK {
-    status = skd.skd_gen(target, &ctx.module, &options, &ctx.out.stream, &ctx.skd_context)
-  }
+  skd.bto_ast_fini(&ctx.ast)
+
   if status == .OK {
     status = skd.skd_buffer_stream_result(&ctx.out, &code)
   }
   return
 }
 
-bento_compile_file :: proc(ctx: ^Bento_Context, path, target: string, entrypoint: string = "main", opt := u32(skd.SKDOptFlag.ALL)) -> (code: string, status: skd.SKDStatus)
+bento_compile_file :: proc(ctx: ^Bento_Context, path, target: string, entrypoint: string = "main") -> (code: string, status: skd.SKDStatus)
 {
   source_bytes, err := os.read_entire_file(path, context.temp_allocator)
   if err != nil {
     status = .NOT_FOUND
     return
   } else {
-    return bento_compile_string(ctx, path, string(source_bytes), target, entrypoint, opt)
+    return bento_compile_string(ctx, path, string(source_bytes), target, entrypoint)
   }
 }
 
 bento_fini :: proc(ctx: ^Bento_Context)
 {
   skd.skd_buffer_stream_fini(&ctx.out)
-  skd.skd_ir_module_fini(&ctx.module)
-  skd.bto_ast_fini(&ctx.ast)
   skd.skd_context_fini(&ctx.skd_context)
 }

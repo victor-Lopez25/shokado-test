@@ -240,10 +240,7 @@ SKDAddress  :: u64
 SKDBool     :: bool
 SKDLocation :: SKDUint32
 
-SKDString :: struct {
-	buffer: ^SKDUint8,
-	length: SKDLength,
-}
+SKDString :: string
 
 SKDBytes :: struct {
 	buffer: ^SKDUint8,
